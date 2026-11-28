@@ -945,9 +945,25 @@ class SupabaseSyncService {
     renewals: Renewal[];
     settlements: DailySettlement[];
     cashMovements: CashMovement[];
+    deletedCustomerIds?: string[];
   } | null> {
     if (!this.client) return null;
     try {
+      const fetchDeletedCustomerIds = async (): Promise<string[]> => {
+        if (!this.client) return [];
+        try {
+          const { data, error } = await this.client
+            .from('deleted_entities')
+            .select('entity_id')
+            .eq('office_id', officeId)
+            .eq('entity_type', 'CUSTOMER');
+          if (error || !Array.isArray(data)) return [];
+          return data.map((r: any) => String(r?.entity_id || '').trim()).filter(Boolean);
+        } catch {
+          return [];
+        }
+      };
+
       const [
         officeRes,
         usersData,
@@ -959,6 +975,7 @@ class SupabaseSyncService {
         renData,
         setData,
         cmData,
+        deletedCustomerIds,
       ] = await Promise.all([
         this.client.from('offices').select('*').eq('id', officeId).maybeSingle(),
         this.fetchAllOfficeRows('users', officeId),
@@ -970,6 +987,7 @@ class SupabaseSyncService {
         this.fetchAllOfficeRows('renewals', officeId),
         this.fetchAllOfficeRows('daily_settlements', officeId),
         this.fetchAllOfficeRows('cash_movements', officeId),
+        fetchDeletedCustomerIds(),
       ]);
       if (officeRes.error) throw officeRes.error;
       const officeData = officeRes.data;
@@ -1101,6 +1119,7 @@ class SupabaseSyncService {
           description: cm.description,
           createdAt: cm.local_created_at || cm.created_at,
         })),
+        deletedCustomerIds,
       };
     } catch (err) {
       console.warn('[SupabaseSyncService] pullFullPortfolio error:', err);
@@ -1233,6 +1252,61 @@ class SupabaseSyncService {
         ok: false,
         networkError: true,
         error: err?.message || 'Sin conexión para eliminar la ruta.',
+      };
+    }
+  }
+
+  /**
+   * Elimina de forma atómica e idempotente un cliente y sus registros dependientes en Supabase
+   * (registrando lápida en public.deleted_entities para evitar resurrección multi-dispositivo).
+   */
+  public async deleteCustomerCompletely(
+    customerId: string,
+    reason?: string
+  ): Promise<{
+    ok: boolean;
+    deleted?: boolean;
+    alreadyDeleted?: boolean;
+    sessionInvalid?: boolean;
+    forbidden?: boolean;
+    networkError?: boolean;
+    error?: string;
+  }> {
+    if (!this.client || !this.sessionToken) {
+      return { ok: false, sessionInvalid: true, error: 'Tu sesión expiró. Inicia sesión nuevamente.' };
+    }
+    try {
+      const { data, error } = await this.client.rpc('delete_customer_completely', {
+        p_customer_id: customerId,
+        p_reason: reason || '',
+      });
+      if (error) {
+        const msg = String(error.message || '');
+        const isNet = /network|fetch|timeout|failed to fetch|offline/i.test(msg);
+        return {
+          ok: false,
+          networkError: isNet,
+          error: msg || 'No se pudo eliminar el cliente en el servidor.',
+        };
+      }
+      if (!data?.ok) {
+        return {
+          ok: false,
+          sessionInvalid: Boolean(data?.session_invalid),
+          forbidden: Boolean(data?.forbidden),
+          error: data?.error || 'No se pudo eliminar el cliente.',
+        };
+      }
+      return {
+        ok: true,
+        deleted: Boolean(data.deleted),
+        alreadyDeleted: Boolean(data.already_deleted),
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        networkError: true,
+        error: err?.message || 'Sin conexión para eliminar el cliente.',
       };
     }
   }

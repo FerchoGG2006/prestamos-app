@@ -846,13 +846,141 @@ export const cloudSyncSafetyTests = (async () => {
       const delRes = await cloudSyncEngine.deleteRouteInCloud('rt-empty-99');
       assert.equal(delRes.ok, true);
       assert.equal(deletedRouteParam, 'rt-empty-99');
+
+      //    f) Bugfix mobile-delete-customer:
+      //       1) COBRADOR no puede eliminar clientes
+      let collectorBlocked = false;
+      try {
+        await localStore.deleteCustomer('cust-plancha-keep', true, undefined, 'COBRADOR');
+      } catch {
+        collectorBlocked = true;
+      }
+      assert.equal(collectorBlocked, true, 'COBRADOR no debe poder eliminar clientes');
+
+      //       2) ADMIN elimina cliente -> limpia caja (incluyendo pago) + encola lápida -> mergeCloudPortfolio NO lo resucita
+      const origDeleteCust = supabaseSyncService.deleteCustomerCompletely.bind(supabaseSyncService);
+      try {
+        const deletedLoan = await localStore.createLoan({
+          customerId: 'cust-plancha-keep',
+          principal: 100000,
+          interestRate: 0.2,
+          installmentCount: 10,
+          frequency: 'DAILY',
+          todayStr: '2026-11-28',
+          routeId: 'rt-c995615d-01',
+        });
+        const recordedPay = await localStore.recordPayment({
+          loanId: deletedLoan.loan.id,
+          amountReceived: 12000,
+          paymentMethod: 'CASH',
+          collectorId: 'usr-col-c995615d-2',
+          todayStr: '2026-11-28',
+        });
+        assert.equal(
+          localStore.getCashMovements().some((cm) => cm.referenceId === recordedPay.payment.id),
+          true,
+          'El pago debe haber creado movimiento de caja asociado'
+        );
+
+        await localStore.deleteCustomer('cust-plancha-keep', true, undefined, 'ADMIN');
+        assert.equal(
+          localStore.getCustomers().some((c) => c.id === 'cust-plancha-keep'),
+          false,
+          'Cliente eliminado debe desaparecer localmente'
+        );
+        assert.equal(
+          localStore.getCashMovements().some((cm) => cm.referenceId === recordedPay.payment.id),
+          false,
+          'Movimientos de caja ligados a payment.id del cliente eliminado deben limpiarse sin dejar huérfanos'
+        );
+        assert.equal(
+          localStore.getPendingDeletedCustomerIds().includes('cust-plancha-keep'),
+          true,
+          'Debe quedar lápida local pendiente hasta confirmarse en Supabase'
+        );
+
+        // Simular fallo temporal de red en deleteCustomerCompletely -> merge NO debe resucitar al cliente
+        let cloudDeletedCustId = '';
+        supabaseSyncService.deleteCustomerCompletely = async (cid) => {
+          cloudDeletedCustId = cid;
+          return { ok: false, networkError: true, error: 'Offline' };
+        };
+        const staleCustomerSnapshot = {
+          id: 'cust-plancha-keep',
+          routeId: 'rt-c995615d-01',
+          assignedCollectorId: 'usr-col-c995615d-2',
+          fullName: 'Cliente Activo Plancha',
+          documentNumber: '900112233',
+          phone: '3001234567',
+          whatsappPhone: '3001234567',
+          address: 'Calle 1',
+          neighborhood: 'Centro',
+          city: 'Valledupar',
+          occupation: 'Comerciante',
+          orderIndex: 1,
+          status: 'ACTIVE' as const,
+          references: [],
+          createdAt: '2026-11-26',
+          updatedAt: '2026-11-26',
+        };
+        supabaseSyncService.pullFullPortfolio = async () => ({
+          office: null,
+          users: localStore.getUsers(),
+          routes: localStore.getRoutes(),
+          customers: [staleCustomerSnapshot, ...localStore.getCustomers()],
+          loans: [deletedLoan.loan],
+          installments: deletedLoan.installments,
+          payments: [recordedPay.payment],
+          renewals: [],
+          settlements: [],
+          cashMovements: [],
+          deletedCustomerIds: [],
+        });
+        await cloudSyncEngine.syncBidirectional('');
+        assert.equal(cloudDeletedCustId, 'cust-plancha-keep', 'syncBidirectional debe reintentar borrado pendiente');
+        assert.equal(
+          localStore.getCustomers().some((c) => c.id === 'cust-plancha-keep'),
+          false,
+          'Lápida local debe impedir que un pull viejo resucite al cliente eliminado'
+        );
+
+        // Cuando vuelve la señal y Supabase confirma el borrado -> la lápida pendiente se limpia
+        supabaseSyncService.deleteCustomerCompletely = async () => ({ ok: true, deleted: true });
+        await cloudSyncEngine.syncBidirectional('');
+        assert.equal(
+          localStore.getPendingDeletedCustomerIds().includes('cust-plancha-keep'),
+          false,
+          'Una vez confirmado en Supabase, la lápida pendiente debe limpiarse'
+        );
+
+        //       3) Lápida remota (cliente eliminado desde otro dispositivo) lo purga localmente
+        await localStore.mergeCloudPortfolio({
+          users: localStore.getUsers(),
+          routes: localStore.getRoutes(),
+          customers: localStore.getCustomers(),
+          loans: [],
+          installments: [],
+          payments: [],
+          renewals: [],
+          settlements: [],
+          cashMovements: [],
+          deletedCustomerIds: ['cust-orphan-on-ghost'],
+        });
+        assert.equal(
+          localStore.getCustomers().some((c) => c.id === 'cust-orphan-on-ghost'),
+          false,
+          'Lápida remota deletedCustomerIds debe eliminar el cliente también en otros dispositivos'
+        );
+      } finally {
+        supabaseSyncService.deleteCustomerCompletely = origDeleteCust;
+      }
     } finally {
       unsubMut();
       supabaseSyncService.refreshCloudSession = origRefresh;
       supabaseSyncService.deleteEmptyRoute = origDeleteRoute;
     }
 
-    console.log('PASS cloud-sync-safety.test.ts (38/38 assertions)');
+    console.log('PASS cloud-sync-safety.test.ts (46/46 assertions)');
   } finally {
     restoreMocks();
   }

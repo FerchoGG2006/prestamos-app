@@ -108,6 +108,7 @@ const STORAGE_KEYS = {
   AUDIT_LOGS: '@prestamos_mobile_audit_v1',
   OFFICE_CONFIG: '@prestamos_mobile_office_config_v1',
   ARCHIVED_LEDGER: '@prestamos_mobile_archived_ledger_v1',
+  DELETED_CUSTOMERS: '@prestamos_mobile_deleted_customers_v1',
 };
 
 /**
@@ -176,6 +177,7 @@ class LocalStore {
   private nonPaymentVisits: NonPaymentVisit[] = [];
   private auditLogs: AuditLog[] = [];
   private officeConfig: OfficeCompanyConfig = { ...DEFAULT_OFFICE_CONFIG };
+  private pendingDeletedCustomerIds: string[] = [];
 
   // Índices en memoria O(1) y caché estilo Redis para los datos más consultados (Puntos 03, 08, 10 y 17)
   private installmentsByLoanId = new Map<string, Installment[]>();
@@ -270,6 +272,7 @@ class LocalStore {
         savedNonPayments,
         savedAudit,
         savedOfficeConfig,
+        savedDeletedCustomers,
       ] = await Promise.all([
         safeStorage.getItem(STORAGE_KEYS.USERS),
         safeStorage.getItem(STORAGE_KEYS.ROUTES),
@@ -285,6 +288,7 @@ class LocalStore {
         safeStorage.getItem(STORAGE_KEYS.NON_PAYMENT_VISITS),
         safeStorage.getItem(STORAGE_KEYS.AUDIT_LOGS),
         safeStorage.getItem(STORAGE_KEYS.OFFICE_CONFIG),
+        safeStorage.getItem(STORAGE_KEYS.DELETED_CUSTOMERS),
       ]);
 
       // Cargar cada colección de forma independiente y segura.
@@ -387,6 +391,19 @@ class LocalStore {
         }
       } else {
         this.officeConfig = { ...DEFAULT_OFFICE_CONFIG };
+      }
+
+      if (savedDeletedCustomers) {
+        try {
+          const parsed = JSON.parse(savedDeletedCustomers);
+          this.pendingDeletedCustomerIds = Array.isArray(parsed)
+            ? parsed.map((id) => String(id || '').trim()).filter(Boolean)
+            : [];
+        } catch {
+          this.pendingDeletedCustomerIds = [];
+        }
+      } else {
+        this.pendingDeletedCustomerIds = [];
       }
 
       // Compatibilidad con dispositivos antiguos que ya tenían datos reales locales antes de la vinculación multi-oficina
@@ -821,6 +838,20 @@ class LocalStore {
   public getCashMovements(): CashMovement[] { return this.cashMovements; }
   public getAuditLogs(): AuditLog[] { return this.auditLogs; }
   public getOfficeConfig(): OfficeCompanyConfig { return { ...this.officeConfig }; }
+  public getPendingDeletedCustomerIds(): string[] { return [...this.pendingDeletedCustomerIds]; }
+
+  public async markDeletedCustomerSynced(customerId: string): Promise<void> {
+    const cleanId = (customerId || '').trim();
+    if (!cleanId) return;
+    const next = this.pendingDeletedCustomerIds.filter((id) => id !== cleanId);
+    if (next.length === this.pendingDeletedCustomerIds.length) return;
+    this.pendingDeletedCustomerIds = next;
+    await safeStorage.setItem(
+      STORAGE_KEYS.DELETED_CUSTOMERS,
+      JSON.stringify(this.pendingDeletedCustomerIds)
+    );
+    this.notify(false);
+  }
 
   public async updateOfficeConfig(config: Partial<OfficeCompanyConfig>): Promise<OfficeCompanyConfig> {
     this.officeConfig = { ...this.officeConfig, ...config };
@@ -963,6 +994,7 @@ class LocalStore {
     renewals: Renewal[];
     settlements: DailySettlement[];
     cashMovements: CashMovement[];
+    deletedCustomerIds?: string[];
   }): Promise<void> {
     const mergeById = <T extends { id: string }>(localArr: T[], remoteArr: T[]): T[] => {
       const map = new Map<string, T>();
@@ -1189,6 +1221,57 @@ class LocalStore {
     if (remote.renewals.length > 0) this.renewals = mergeById(this.renewals, remote.renewals);
     if (remote.settlements.length > 0) this.settlements = mergeById(this.settlements, remote.settlements);
     if (remote.cashMovements.length > 0) this.cashMovements = mergeById(this.cashMovements, remote.cashMovements);
+
+    // Respetar lápidas de clientes eliminados (locales pendientes + confirmados en servidor)
+    // para impedir que un cliente eliminado reaparezca por caché o sincronización cruzada.
+    const tombstonedCustomerIds = new Set<string>([
+      ...this.pendingDeletedCustomerIds,
+      ...(remote.deletedCustomerIds || []).map((id) => String(id || '').trim()).filter(Boolean),
+    ]);
+    if (tombstonedCustomerIds.size > 0) {
+      const tombstonedLoanIds = new Set(
+        this.loans.filter((l) => tombstonedCustomerIds.has(l.customerId)).map((l) => l.id)
+      );
+      const tombstonedPaymentIds = new Set(
+        this.payments
+          .filter((p) => tombstonedCustomerIds.has(p.customerId) || tombstonedLoanIds.has(p.loanId))
+          .map((p) => p.id)
+      );
+      const tombstonedRenewalIds = new Set(
+        this.renewals
+          .filter(
+            (r) =>
+              tombstonedCustomerIds.has(r.customerId) ||
+              tombstonedLoanIds.has(r.previousLoanId) ||
+              tombstonedLoanIds.has(r.newLoanId)
+          )
+          .map((r) => r.id)
+      );
+      this.customers = this.customers.filter((c) => !tombstonedCustomerIds.has(c.id));
+      this.loans = this.loans.filter((l) => !tombstonedCustomerIds.has(l.customerId));
+      this.installments = this.installments.filter((i) => !tombstonedLoanIds.has(i.loanId));
+      this.payments = this.payments.filter(
+        (p) => !tombstonedCustomerIds.has(p.customerId) && !tombstonedLoanIds.has(p.loanId)
+      );
+      this.renewals = this.renewals.filter(
+        (r) =>
+          !tombstonedCustomerIds.has(r.customerId) &&
+          !tombstonedLoanIds.has(r.previousLoanId) &&
+          !tombstonedLoanIds.has(r.newLoanId)
+      );
+      this.cashMovements = this.cashMovements.filter(
+        (cm) =>
+          !cm.referenceId ||
+          (!tombstonedCustomerIds.has(cm.referenceId) &&
+            !tombstonedLoanIds.has(cm.referenceId) &&
+            !tombstonedPaymentIds.has(cm.referenceId) &&
+            !tombstonedRenewalIds.has(cm.referenceId))
+      );
+      this.promises = this.promises.filter((pr) => !tombstonedCustomerIds.has(pr.customerId));
+      this.nonPaymentVisits = this.nonPaymentVisits.filter(
+        (np) => !tombstonedCustomerIds.has(np.customerId)
+      );
+    }
 
     // Invariante de fuente única de verdad de rutas sin pérdida de datos:
     // tras fusionar todas las colecciones, cualquier registro cuyo routeId haya sido podado
@@ -2695,6 +2778,14 @@ class LocalStore {
     adminPassword?: string,
     callerRole?: UserRole
   ): Promise<{ success: boolean; message: string }> {
+    if (
+      callerRole &&
+      callerRole !== 'ADMIN' &&
+      callerRole !== 'SUPER_ADMIN' &&
+      callerRole !== 'SUPERVISOR'
+    ) {
+      throw new Error('Solo el Administrador puede eliminar clientes.');
+    }
     const customerIndex = this.customers.findIndex((c) => c.id === customerId);
     if (customerIndex === -1) {
       throw new Error('El cliente no fue encontrado en el sistema.');
@@ -2703,11 +2794,26 @@ class LocalStore {
 
     const customerLoans = this.loans.filter((l) => l.customerId === customerId);
     const customerLoanIds = new Set(customerLoans.map((l) => l.id));
+    const customerPaymentIds = new Set(
+      this.payments
+        .filter((p) => p.customerId === customerId || customerLoanIds.has(p.loanId))
+        .map((p) => p.id)
+    );
+    const customerRenewalIds = new Set(
+      this.renewals
+        .filter(
+          (r) =>
+            r.customerId === customerId ||
+            customerLoanIds.has(r.previousLoanId) ||
+            customerLoanIds.has(r.newLoanId)
+        )
+        .map((r) => r.id)
+    );
 
     // Registrar en auditoría la eliminación completa con trazabilidad inmutable
     const audit: AuditLog = {
       id: `audit-${Date.now()}`,
-      userId: customer.assignedCollectorId || 'usr-col-1',
+      userId: customer.assignedCollectorId || this.users.find((u) => u.role === 'ADMIN')?.id || 'usr-adm-1',
       timestamp: new Date().toISOString(),
       entity: 'CUSTOMER',
       entityId: customer.id,
@@ -2716,6 +2822,11 @@ class LocalStore {
       reason: `Eliminación de cliente ${customer.fullName} (${customerLoans.length} crédito(s) saneado(s)).`,
     };
     this.auditLogs.unshift(audit);
+
+    // Registrar lápida local persistente para garantizar borrado en la nube y cero resurrección offline
+    if (!this.pendingDeletedCustomerIds.includes(customerId)) {
+      this.pendingDeletedCustomerIds.push(customerId);
+    }
 
     // 1. Remover cliente del directorio activo
     this.customers.splice(customerIndex, 1);
@@ -2731,9 +2842,14 @@ class LocalStore {
       (p) => p.customerId !== customerId && !customerLoanIds.has(p.loanId)
     );
 
-    // 5. Remover desembolsos y movimientos de caja directos del crédito
+    // 5. Remover TODOS los movimientos de caja asociados (cliente, crédito, pago o renovación)
     this.cashMovements = this.cashMovements.filter(
-      (cm) => !cm.referenceId || (!customerLoanIds.has(cm.referenceId) && cm.referenceId !== customerId)
+      (cm) =>
+        !cm.referenceId ||
+        (cm.referenceId !== customerId &&
+          !customerLoanIds.has(cm.referenceId) &&
+          !customerPaymentIds.has(cm.referenceId) &&
+          !customerRenewalIds.has(cm.referenceId))
     );
 
     // 6. Remover promesas y visitas
@@ -2742,7 +2858,10 @@ class LocalStore {
 
     // 7. Remover renovaciones vinculadas
     this.renewals = this.renewals.filter(
-      (r) => !customerLoanIds.has(r.previousLoanId) && !customerLoanIds.has(r.newLoanId)
+      (r) =>
+        r.customerId !== customerId &&
+        !customerLoanIds.has(r.previousLoanId) &&
+        !customerLoanIds.has(r.newLoanId)
     );
 
     await Promise.all([
@@ -2755,6 +2874,10 @@ class LocalStore {
       safeStorage.setItem(STORAGE_KEYS.NON_PAYMENT_VISITS, JSON.stringify(this.nonPaymentVisits)),
       safeStorage.setItem(STORAGE_KEYS.RENEWALS, JSON.stringify(this.renewals)),
       safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+      safeStorage.setItem(
+        STORAGE_KEYS.DELETED_CUSTOMERS,
+        JSON.stringify(this.pendingDeletedCustomerIds)
+      ),
     ]);
 
     this.notify();
@@ -5212,6 +5335,7 @@ class LocalStore {
     this.cashMovements = [];
     this.nonPaymentVisits = [];
     this.auditLogs = [];
+    this.pendingDeletedCustomerIds = [];
     this.officeConfig = { ...DEFAULT_OFFICE_CONFIG, isSetupCompleted: false, companyName: '' };
     this.activeSession = null;
     this.notify();

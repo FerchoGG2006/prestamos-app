@@ -713,6 +713,11 @@ public class DesktopCloudSyncService {
         try {
             remoteSettings = registryClient.fetchOfficeSettings(url, key, officeId);
         } catch (Exception ignored) {}
+        Set<String> remoteDeletedCustomerIds = Set.of();
+        try {
+            Set<String> fetchedDeleted = registryClient.fetchDeletedCustomerIds(url, key, officeId);
+            if (fetchedDeleted != null) remoteDeletedCustomerIds = fetchedDeleted;
+        } catch (Exception ignored) {}
 
         Map<String, String> remoteUserPhones = new HashMap<>();
         for (JsonNode u : remoteUsers) {
@@ -778,6 +783,7 @@ public class DesktopCloudSyncService {
 
         final Optional<JsonNode> officeSettingsOpt = remoteSettings;
         final List<JsonNode> remoteSettlementRows = remoteSettlements;
+        final Set<String> tombstonedCustomerIds = remoteDeletedCustomerIds;
         txTemplate.executeWithoutResult(status -> {
             String now = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             if (resetLocalOperationalData) {
@@ -1284,6 +1290,41 @@ public class DesktopCloudSyncService {
                 }
                 if (prunedAny) {
                     routeRepository.flush();
+                }
+            }
+
+            // 8d. Purgar clientes eliminados en la nube (public.deleted_entities) para evitar resurrección desde SQLite
+            if (!tombstonedCustomerIds.isEmpty()) {
+                for (String delCid : tombstonedCustomerIds) {
+                    if (customerRepository.findById(delCid).isEmpty()) continue;
+                    List<String> delLoanIds = jdbcTemplate.queryForList(
+                            "SELECT id FROM loan WHERE customer_id = ?", String.class, delCid
+                    );
+                    for (String lid : delLoanIds) {
+                        List<String> delPayIds = jdbcTemplate.queryForList(
+                                "SELECT id FROM payment WHERE loan_id = ?", String.class, lid
+                        );
+                        for (String pid : delPayIds) {
+                            jdbcTemplate.update("DELETE FROM payment_allocation WHERE payment_id = ?", pid);
+                            jdbcTemplate.update("DELETE FROM cash_movement WHERE reference_id = ?", pid);
+                        }
+                        List<String> delRenIds = jdbcTemplate.queryForList(
+                                "SELECT id FROM renewal WHERE previous_loan_id = ? OR new_loan_id = ?", String.class, lid, lid
+                        );
+                        for (String rid : delRenIds) {
+                            jdbcTemplate.update("DELETE FROM cash_movement WHERE reference_id = ?", rid);
+                        }
+                        jdbcTemplate.update("DELETE FROM cash_movement WHERE reference_id = ?", lid);
+                        jdbcTemplate.update("DELETE FROM renewal WHERE previous_loan_id = ? OR new_loan_id = ?", lid, lid);
+                        jdbcTemplate.update("DELETE FROM payment WHERE loan_id = ?", lid);
+                        jdbcTemplate.update("DELETE FROM installment WHERE loan_id = ?", lid);
+                    }
+                    jdbcTemplate.update("DELETE FROM payment_promise WHERE customer_id = ?", delCid);
+                    jdbcTemplate.update("DELETE FROM cash_movement WHERE reference_id = ?", delCid);
+                    jdbcTemplate.update("DELETE FROM loan WHERE customer_id = ?", delCid);
+                    jdbcTemplate.update("DELETE FROM customer_reference WHERE customer_id = ?", delCid);
+                    jdbcTemplate.update("DELETE FROM customer_attachment WHERE customer_id = ?", delCid);
+                    jdbcTemplate.update("DELETE FROM customer WHERE id = ?", delCid);
                 }
             }
 

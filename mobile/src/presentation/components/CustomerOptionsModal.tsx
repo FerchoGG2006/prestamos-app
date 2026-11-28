@@ -106,7 +106,9 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
 
   const handleDeletePress = () => {
     onClose();
-    onDeleteCustomer?.(customer, !!activeLoan);
+    setTimeout(() => {
+      onDeleteCustomer?.(customer, !!activeLoan);
+    }, Platform.OS === 'web' ? 50 : 280);
   };
 
   const initials = (customer.fullName || 'CL')

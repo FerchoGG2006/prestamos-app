@@ -494,6 +494,83 @@ class CloudSyncEngine {
   }
 
   /**
+   * Elimina un cliente definitivamente en el servidor (RPC delete_customer_completely)
+   * y limpia su lápida local pendiente una vez confirmado.
+   */
+  public async deleteCustomerInCloud(
+    customerId: string,
+    reason?: string
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    forbidden?: boolean;
+    sessionExpired?: boolean;
+    networkError?: boolean;
+    skippedLocalOnly?: boolean;
+  }> {
+    if (!supabaseSyncService.isConnected()) {
+      return { ok: true, skippedLocalOnly: true };
+    }
+    let cfg = localStore.getOfficeConfig();
+    if (!cfg.officeId?.trim()) {
+      return { ok: true, skippedLocalOnly: true };
+    }
+    if (!cfg.cloudSessionToken?.trim()) {
+      const recovered = await this.tryRecoverCloudSessionFromRememberedCredentials();
+      if (recovered) {
+        cfg = localStore.getOfficeConfig();
+      }
+    }
+    if (!cfg.cloudSessionToken?.trim()) {
+      return {
+        ok: false,
+        sessionExpired: true,
+        error: 'Sin sesión activa para confirmar el borrado en el servidor.',
+      };
+    }
+    supabaseSyncService.setSessionToken(cfg.cloudSessionToken.trim());
+    let res = await supabaseSyncService.deleteCustomerCompletely(customerId, reason);
+    if (!res.ok && res.sessionInvalid) {
+      const recovered = await this.tryRecoverCloudSessionFromRememberedCredentials();
+      if (recovered) {
+        cfg = localStore.getOfficeConfig();
+        if (cfg.cloudSessionToken?.trim()) {
+          supabaseSyncService.setSessionToken(cfg.cloudSessionToken.trim());
+          res = await supabaseSyncService.deleteCustomerCompletely(customerId, reason);
+        }
+      }
+    }
+    if (res.ok) {
+      await localStore.markDeletedCustomerSynced(customerId);
+    }
+    return {
+      ok: res.ok,
+      error: res.error,
+      forbidden: res.forbidden,
+      sessionExpired: res.sessionInvalid,
+      networkError: res.networkError,
+    };
+  }
+
+  private async flushPendingDeletedCustomers(): Promise<void> {
+    const pending = localStore.getPendingDeletedCustomerIds();
+    if (pending.length === 0) return;
+    for (const cid of pending) {
+      try {
+        const res = await supabaseSyncService.deleteCustomerCompletely(
+          cid,
+          'Eliminación sincronizada desde dispositivo móvil'
+        );
+        if (res.ok || res.forbidden) {
+          await localStore.markDeletedCustomerSynced(cid);
+        }
+      } catch {
+        // Permanece en cola local para reintento automático al recuperar red
+      }
+    }
+  }
+
+  /**
    * Ejecuta sincronización bidireccional (Push de cobros/créditos locales + Pull de cartera actualizada)
    * soportando Servidor LAN (192.168.1.10:8765) y Nube Multi-Tenant (Supabase) sin pérdida de datos.
    */
@@ -574,6 +651,8 @@ class CloudSyncEngine {
           } else {
             this.sessionInvalidDetected = false;
             this.refreshSessionSilently().catch(() => {});
+            // Procesar borrados pendientes de clientes ANTES de push/pull para impedir resurrección
+            await this.flushPendingDeletedCustomers();
             await supabaseSyncService.upsertOffice(immutableOfficeId, cfg, {
               promises: localStore.getPromises(),
               nonPaymentVisits: localStore.getNonPaymentVisits(),

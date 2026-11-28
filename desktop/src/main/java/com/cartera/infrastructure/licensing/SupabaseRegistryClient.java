@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Cliente HTTP para Supabase con soporte de RLS estricto por token de sesión (x-kredia-session)
@@ -223,6 +224,31 @@ public class SupabaseRegistryClient {
         if (resp.statusCode() >= 400) {
             throw new IllegalStateException("Error actualizando configuración de oficina (" + resp.statusCode() + "): " + resp.body());
         }
+    }
+
+    /**
+     * Descarga los IDs de clientes marcados como eliminados en public.deleted_entities para la oficina.
+     */
+    public Set<String> fetchDeletedCustomerIds(String supabaseUrl, String apiKey, String officeId) {
+        Set<String> out = new java.util.HashSet<>();
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            String encoded = URLEncoder.encode(officeId.trim(), StandardCharsets.UTF_8);
+            String url = normalizeBaseUrl(supabaseUrl)
+                    + "/rest/v1/deleted_entities?office_id=eq." + encoded
+                    + "&entity_type=eq.CUSTOMER&select=entity_id";
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null).GET().build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return out;
+            JsonNode arr = objectMapper.readTree(resp.body());
+            if (arr.isArray()) {
+                for (JsonNode n : arr) {
+                    String eid = n.path("entity_id").asText("").trim();
+                    if (!eid.isBlank()) out.add(eid);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
 
     public List<JsonNode> fetchOfficeRows(String supabaseUrl, String apiKey, String table, String officeId) throws Exception {

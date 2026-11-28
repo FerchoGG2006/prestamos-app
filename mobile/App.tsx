@@ -704,22 +704,38 @@ function MainApp({
   };
 
   const handleDeleteCustomer = (customer: Customer, force?: boolean) => {
+    if (userRole !== 'ADMIN') {
+      showToast('Solo el Administrador puede eliminar clientes.');
+      return;
+    }
     const custActiveLoan = loans.find(
       (l) =>
         l.customerId === customer.id &&
         (l.status === 'ACTIVE' || l.status === 'DEFAULTED')
     );
-    // Cierra modal de opciones si estuviera abierto para enfocar el diálogo de confirmación
+    const hadOptionsOpen = customerOptionsModalData.visible;
+    // Cierra modal de opciones primero para evitar choque de modales en iOS/Android
     setCustomerOptionsModalData({ visible: false, customer: null, activeLoan: null });
-    setDeleteCustomerModalData({
-      visible: true,
-      customer,
-      activeLoan: custActiveLoan || null,
-    });
+    const openConfirm = () => {
+      setDeleteCustomerModalData({
+        visible: true,
+        customer,
+        activeLoan: custActiveLoan || null,
+      });
+    };
+    if (hadOptionsOpen) {
+      setTimeout(openConfirm, Platform.OS === 'web' ? 50 : 280);
+    } else {
+      openConfirm();
+    }
   };
 
   const handleConfirmDeleteCustomer = async () => {
     if (!deleteCustomerModalData.customer) return;
+    if (userRole !== 'ADMIN') {
+      setDeleteCustomerModalData({ visible: false, customer: null, activeLoan: null });
+      return;
+    }
     setIsDeletingCustomer(true);
     try {
       const targetCustomer = deleteCustomerModalData.customer;
@@ -727,8 +743,15 @@ function MainApp({
         targetCustomer.id,
         true,
         undefined,
-        'ADMIN'
+        userRole
       );
+      // Confirmar borrado definitivo en Supabase de inmediato (si no hay red, queda en cola persistente sin resucitar)
+      await cloudSyncEngine
+        .deleteCustomerInCloud(
+          targetCustomer.id,
+          `Eliminación de cliente ${targetCustomer.fullName} desde app móvil`
+        )
+        .catch(() => {});
       setDeleteCustomerModalData({ visible: false, customer: null, activeLoan: null });
       if (detailCustomer?.id === targetCustomer.id) {
         setDetailCustomer(null);
@@ -1041,7 +1064,7 @@ function MainApp({
     activeRouteLabel,
     onOpenRouteSelector: userRole === 'ADMIN' ? () => setRouteSelectorVisible(true) : undefined,
     onOpenCapitalConfig: () => openOfficeConfig('CAPITAL'),
-    onDeleteCustomer: handleDeleteCustomer,
+    onDeleteCustomer: userRole === 'ADMIN' ? handleDeleteCustomer : undefined,
     onEditCustomer: handleOpenEditCustomer,
     onNewLoanForCustomer: handleOpenNewLoanForCustomer,
     onFixedDateLoan: (c: Customer) => handleOpenNewLoanForCustomer(c, 'FIXED_DATE'),
@@ -1252,7 +1275,7 @@ function MainApp({
               setHistoryInitialDoc(cust.documentNumber);
               setCollectorTab('HISTORIAL');
             }}
-            onDeleteCustomer={handleDeleteCustomer}
+            onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
             onEditCustomer={handleOpenEditCustomer}
             onNewLoan={handleOpenNewLoanForCustomer}
           />
@@ -2218,8 +2241,8 @@ function MainApp({
         onNonPayment={(c, loan) =>
           setNonPaymentModalData({ visible: true, customer: c, loan })
         }
-        isAdmin={true}
-        onDeleteCustomer={handleDeleteCustomer}
+        isAdmin={userRole === 'ADMIN'}
+        onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
       />
 
       <ConfirmDeleteCustomerModal
