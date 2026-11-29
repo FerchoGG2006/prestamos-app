@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-29
 - **Bug Slug**: `desktop-settlement-cash-parity`
-- **Target Version**: Desktop OTA `v1.2.8`
+- **Target Version**: Desktop OTA `v1.2.8` → `v1.2.9` (extended to `Caja de Ruta` / `CashMovementUseCase`)
 
 ## Summary of Changes
 

@@ -16,6 +16,8 @@
   - Panel Principal (`TodayCollectionsService.getDailyMetricsForRoute`) also excludes orphan `DESEMBOLSO` -> exact **`$8.000`**.
   - Closing settlement with `$8.000` delivered yields `$0` difference (`CUADRADO EXACTO`).
 
-## Live Deployment Verification (`v1.2.8`)
-- `kredia-app-1.2.8.jar`: `1,392,098` bytes, SHA-256 `cf767b975be0a1be698356691c9a23fbecc19337781f8e250960deee2515685a`.
-- `latest.json`: `846` bytes, `latest_version: "1.2.8"`, `min_shell_version: "1.2.0"`.
+## Live Deployment Verification (`v1.2.9`)
+- Added `CashMovementUseCase` parity assertions in `SettlementOpeningBaseTest` verifying `availableBalance(routeId) == $8.000` (fixing `-COP 492,000` in Caja de Ruta) and `listPhysicalMovements(routeId)` excluding orphan movements (`Entradas - Salidas = Base en Caja`).
+- **Result**: 51/51 tests PASSED (`BUILD SUCCESSFUL`).
+- `kredia-app-1.2.9.jar`: `1,392,909` bytes, SHA-256 `1ecbfef39591fe6a4df1c67dc80eb6240540d9d930c1598604e5e2d09861f021`.
+- `latest.json`: `latest_version: "1.2.9"`, `min_shell_version: "1.2.0"`.

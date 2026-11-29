@@ -139,8 +139,8 @@ public class CashManagementView extends VBox {
         lblOutflow.getStyleClass().add("metric-value-red");
         lblCount.getStyleClass().add("metric-value");
         metrics.getChildren().addAll(
-                metricCard("BASE OPERATIVA EN CAJA", lblBalance),
-                metricCard("PAPELERÍA DISPONIBLE", lblPaperwork),
+                metricCard("BASE EN CAJA", lblBalance),
+                metricCard("PAPELERÍA", lblPaperwork),
                 metricCard("TOTAL ENTRADAS", lblInflow),
                 metricCard("TOTAL SALIDAS", lblOutflow),
                 metricCard("MOVIMIENTOS", lblCount)

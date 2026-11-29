@@ -4,9 +4,11 @@ import com.cartera.collections.application.TodayCollectionsService;
 import com.cartera.domain.money.Money;
 import com.cartera.infrastructure.persistence.entity.AuditLogEntity;
 import com.cartera.infrastructure.persistence.entity.CashMovementEntity;
+import com.cartera.infrastructure.persistence.entity.LoanEntity;
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.repository.AuditLogRepository;
 import com.cartera.infrastructure.persistence.repository.CashMovementRepository;
+import com.cartera.infrastructure.persistence.repository.LoanRepository;
 import com.cartera.infrastructure.persistence.repository.PaymentRepository;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.security.FinancialAccess;
@@ -46,11 +48,21 @@ public class CashMovementUseCase {
     private final RouteRepository routeRepository;
     private final FinancialAccess access;
     private final TodayCollectionsService collectionsService;
+    private final LoanRepository loanRepository;
 
     public CashMovementUseCase(CashMovementRepository cashMovementRepository,
                                AuditLogRepository auditLogRepository,
                                PaymentRepository paymentRepository) {
-        this(cashMovementRepository, auditLogRepository, paymentRepository, null, null, null);
+        this(cashMovementRepository, auditLogRepository, paymentRepository, null, null, null, null);
+    }
+
+    public CashMovementUseCase(CashMovementRepository cashMovementRepository,
+                               AuditLogRepository auditLogRepository,
+                               PaymentRepository paymentRepository,
+                               RouteRepository routeRepository,
+                               FinancialAccess access,
+                               TodayCollectionsService collectionsService) {
+        this(cashMovementRepository, auditLogRepository, paymentRepository, routeRepository, access, collectionsService, null);
     }
 
     @Autowired
@@ -59,13 +71,39 @@ public class CashMovementUseCase {
                                PaymentRepository paymentRepository,
                                @Autowired(required = false) RouteRepository routeRepository,
                                @Autowired(required = false) FinancialAccess access,
-                               @Autowired(required = false) TodayCollectionsService collectionsService) {
+                               @Autowired(required = false) TodayCollectionsService collectionsService,
+                               @Autowired(required = false) LoanRepository loanRepository) {
         this.paymentRepository = paymentRepository;
         this.cashMovementRepository = cashMovementRepository;
         this.auditLogRepository = auditLogRepository;
         this.routeRepository = routeRepository;
         this.access = access;
         this.collectionsService = collectionsService;
+        this.loanRepository = loanRepository;
+    }
+
+    private Set<String> loadAllLoanIds() {
+        if (loanRepository == null) {
+            return Set.of();
+        }
+        return loanRepository.findAll().stream()
+                .map(LoanEntity::getId)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private boolean isExcludedHistoricalOrOrphan(CashMovementEntity m, Set<String> allLoanIds) {
+        String cat = m.getCategory() != null ? m.getCategory().toUpperCase().trim() : "";
+        if ("COBRO_HISTORICO".equals(cat) || "REVERSO_HISTORICO".equals(cat)) {
+            return true;
+        }
+        if (loanRepository != null
+                && ("DESEMBOLSO".equals(cat) || "DESEMBOLSO_CREDITO".equals(cat) || "LOAN_DISBURSEMENT".equals(cat))
+                && m.getReferenceId() != null && !m.getReferenceId().isBlank()
+                && !allLoanIds.contains(m.getReferenceId())) {
+            return true;
+        }
+        return false;
     }
 
     public record CashMovementCommand(
@@ -101,9 +139,10 @@ public class CashMovementUseCase {
             }
         }
         var payments = CashLedger.index(paymentRepository.findAll());
+        Set<String> allLoanIds = loadAllLoanIds();
         for (CashMovementEntity m : cashMovementRepository.findAll()) {
             String cat = m.getCategory() != null ? m.getCategory().toUpperCase().trim() : "";
-            if ("RETIRO_PAPELERIA".equals(cat) || "COBRO_HISTORICO".equals(cat) || "REVERSO_HISTORICO".equals(cat)) continue;
+            if ("RETIRO_PAPELERIA".equals(cat) || isExcludedHistoricalOrOrphan(m, allLoanIds)) continue;
             if (!CashLedger.isPhysical(m, payments)) continue;
             if (!all && !routeId.equalsIgnoreCase(SettlementUseCase.normalizeRouteId(m.getRouteId()))) continue;
             if (isInflow(m.getMovementType())) balance = balance.add(m.getAmount());
@@ -126,8 +165,10 @@ public class CashMovementUseCase {
     public List<CashMovementEntity> listPhysicalMovements(String routeId) {
         boolean all = routeId == null || "ALL".equalsIgnoreCase(routeId);
         var payments = CashLedger.index(paymentRepository.findAll());
+        Set<String> allLoanIds = loadAllLoanIds();
         return cashMovementRepository.findAll().stream()
                 .filter(m -> all || routeId.equalsIgnoreCase(SettlementUseCase.normalizeRouteId(m.getRouteId())))
+                .filter(m -> !isExcludedHistoricalOrOrphan(m, allLoanIds))
                 .filter(m -> {
                     try {
                         return CashLedger.isPhysical(m, payments);

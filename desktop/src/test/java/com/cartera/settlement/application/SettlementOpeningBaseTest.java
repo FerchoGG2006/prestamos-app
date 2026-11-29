@@ -39,6 +39,9 @@ class SettlementOpeningBaseTest {
     private TodayCollectionsService todayCollectionsService;
 
     @Autowired
+    private CashMovementUseCase cashMovementUseCase;
+
+    @Autowired
     private PaymentRepository paymentRepository;
 
     @Autowired
@@ -347,10 +350,15 @@ class SettlementOpeningBaseTest {
         assertEquals(0, new BigDecimal("8000").compareTo(preview.netExpectedCash()),
                 "Efectivo Neto a Rendir debe descontar Salidas/Desembolsos ($700.000) -> $8.000 exactos");
 
-        // 4. Panel Principal (TodayCollectionsService) también debe reflejar exactamente $8.000 de Base en Caja
+        // 4. Panel Principal (TodayCollectionsService) y Caja de Ruta (CashMovementUseCase) deben cuadrar en $8.000
         var dailyMetrics = todayCollectionsService.getDailyMetricsForRoute(today, routeId);
         assertEquals(0, new BigDecimal("8000").compareTo(dailyMetrics.cashBalance()),
                 "Panel Principal debe ignorar desembolso huérfano y cuadrar exactamente en $8.000");
+        assertEquals(0, new BigDecimal("8000").compareTo(cashMovementUseCase.availableBalance(routeId)),
+                "Caja de Ruta debe ignorar COBRO_HISTORICO y DESEMBOLSO huérfanos y cuadrar en $8.000 (no -$492.000)");
+        var visibleMovements = cashMovementUseCase.listPhysicalMovements(routeId);
+        assertEquals(4, visibleMovements.size(),
+                "Historial de Caja de Ruta debe omitir movimientos huérfanos para que Entradas - Salidas = Base en Caja");
 
         // 5. Cerrar liquidación con $8.000 entregados -> $0 de diferencia (cuadrado exacto)
         var summary = settlementUseCase.getOrCreateDaySummary(collectorId, today, openingBase);
