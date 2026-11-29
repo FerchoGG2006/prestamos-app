@@ -231,6 +231,82 @@ public class SettlementUseCase {
                 || "FONDEO_RUTA".equals(cat);
     }
 
+    private static boolean isLoanDisbursementCategory(String cat) {
+        return "DESEMBOLSO".equals(cat)
+                || "DESEMBOLSO_CREDITO".equals(cat)
+                || "LOAN_DISBURSEMENT".equals(cat);
+    }
+
+    private static boolean isRenewalDisbursementCategory(String cat) {
+        return "DESEMBOLSO_RENOVACION".equals(cat)
+                || "RENEWAL_DISBURSEMENT".equals(cat);
+    }
+
+    private static boolean isLoanCancellationCategory(String cat) {
+        return "ANULACION_CREDITO".equals(cat)
+                || "LOAN_CANCELLATION".equals(cat);
+    }
+
+    private static boolean isOfficeWithdrawalCategory(String cat) {
+        return "RECAUDO_OFICINA".equals(cat)
+                || "RETIRO_OFICINA".equals(cat);
+    }
+
+    private boolean isOrphanLoanDisbursement(CashMovementEntity m, String cat, java.util.Set<String> allLoanIds) {
+        if (loanRepository == null || !isLoanDisbursementCategory(cat)) {
+            return false;
+        }
+        String ref = m.getReferenceId();
+        return ref != null && !ref.isBlank() && !allLoanIds.contains(ref);
+    }
+
+    private record DailyRouteOutflows(BigDecimal disbursedToday, BigDecimal withdrawnToOfficeToday) {}
+
+    private DailyRouteOutflows computeDailyRouteOutflows(
+            String targetRoute,
+            String dateStr,
+            String excludeSettlementId,
+            java.util.Set<String> allLoanIds
+    ) {
+        if (targetRoute == null || targetRoute.isBlank() || dateStr == null || dateStr.isBlank()) {
+            return new DailyRouteOutflows(BigDecimal.ZERO, BigDecimal.ZERO);
+        }
+        BigDecimal disbursedRaw = BigDecimal.ZERO;
+        BigDecimal cancelledRefund = BigDecimal.ZERO;
+        BigDecimal withdrawn = BigDecimal.ZERO;
+
+        for (var m : cashMovementRepository.findAll()) {
+            if (!targetRoute.equalsIgnoreCase(normalizeRouteId(m.getRouteId()))) {
+                continue;
+            }
+            if (m.getCreatedAt() == null || !m.getCreatedAt().startsWith(dateStr)) {
+                continue;
+            }
+            String cat = m.getCategory() != null ? m.getCategory().toUpperCase().trim() : "";
+            BigDecimal amt = m.getAmount() != null ? m.getAmount() : BigDecimal.ZERO;
+
+            if (isOutflowMovement(m.getMovementType())) {
+                if (isLoanDisbursementCategory(cat)) {
+                    if (!isOrphanLoanDisbursement(m, cat, allLoanIds)) {
+                        disbursedRaw = disbursedRaw.add(amt);
+                    }
+                } else if (isRenewalDisbursementCategory(cat)) {
+                    disbursedRaw = disbursedRaw.add(amt);
+                } else if (isOfficeWithdrawalCategory(cat)) {
+                    if (excludeSettlementId == null || !excludeSettlementId.equals(m.getReferenceId())) {
+                        withdrawn = withdrawn.add(amt);
+                    }
+                }
+            } else if ("INGRESO".equalsIgnoreCase(m.getMovementType()) || "ENTRADA".equalsIgnoreCase(m.getMovementType())) {
+                if (isLoanCancellationCategory(cat)) {
+                    cancelledRefund = cancelledRefund.add(amt);
+                }
+            }
+        }
+        BigDecimal disbursedNet = disbursedRaw.subtract(cancelledRefund).max(BigDecimal.ZERO);
+        return new DailyRouteOutflows(disbursedNet, withdrawn.max(BigDecimal.ZERO));
+    }
+
     /**
      * Resuelve el ID de ruta activa para el cobrador indicado (o ruta seleccionada).
      */
@@ -333,19 +409,35 @@ public class SettlementUseCase {
         }
 
         var paymentIndex = CashLedger.index(paymentRepository.findAll());
-        java.util.Map<String, LoanEntity> loansById = (loanRepository != null)
-                ? loanRepository.findAll().stream()
-                        .filter(l -> !"ANULADO".equalsIgnoreCase(l.getStatus()) && !"CANCELLED".equalsIgnoreCase(l.getStatus()))
-                        .collect(java.util.stream.Collectors.toMap(LoanEntity::getId, l -> l, (a, b) -> a))
-                : java.util.Map.of();
+        var allLoans = (loanRepository != null) ? loanRepository.findAll() : List.<LoanEntity>of();
+        java.util.Set<String> allLoanIds = allLoans.stream()
+                .map(LoanEntity::getId)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        java.util.Map<String, LoanEntity> loansById = allLoans.stream()
+                .filter(l -> !"ANULADO".equalsIgnoreCase(l.getStatus()) && !"CANCELLED".equalsIgnoreCase(l.getStatus()))
+                .collect(java.util.stream.Collectors.toMap(LoanEntity::getId, l -> l, (a, b) -> a));
 
         BigDecimal balance = BigDecimal.ZERO;
+        if (routeRepository != null) {
+            var optRoute = routeRepository.findById(targetRoute);
+            if (optRoute.isPresent() && optRoute.get().getInitialCashBase() != null
+                    && optRoute.get().getInitialCashBase().signum() > 0) {
+                balance = balance.add(optRoute.get().getInitialCashBase());
+            }
+        }
         for (var m : cashMovementRepository.findAll()) {
             if (!targetRoute.equalsIgnoreCase(normalizeRouteId(m.getRouteId()))) {
                 continue;
             }
             String cat = m.getCategory() != null ? m.getCategory().toUpperCase().trim() : "";
-            if ("RETIRO_PAPELERIA".equals(cat) || CAT_DESCUENTO_NOMINA.equals(cat)) {
+            if ("RETIRO_PAPELERIA".equals(cat)
+                    || CAT_DESCUENTO_NOMINA.equals(cat)
+                    || "COBRO_HISTORICO".equals(cat)
+                    || "REVERSO_HISTORICO".equals(cat)) {
+                continue;
+            }
+            if (isOrphanLoanDisbursement(m, cat, allLoanIds)) {
                 continue;
             }
             boolean physical;
@@ -373,8 +465,7 @@ public class SettlementUseCase {
                 balance = balance.subtract(amt);
                 // En desembolso de crédito nuevo no anulado, Desktop registra el neto (principal - papelería);
                 // restar la papelería retenida para que la base de inicio sea SOLO efectivo base.
-                if (("DESEMBOLSO".equals(cat) || "DESEMBOLSO_CREDITO".equals(cat) || "LOAN_DISBURSEMENT".equals(cat))
-                        && m.getReferenceId() != null) {
+                if (isLoanDisbursementCategory(cat) && m.getReferenceId() != null) {
                     LoanEntity loan = loansById.get(m.getReferenceId());
                     if (loan != null && loan.getPrincipal() != null && loan.getPrincipal().compareTo(amt) > 0) {
                         balance = balance.subtract(loan.getPrincipal().subtract(amt));
@@ -401,8 +492,35 @@ public class SettlementUseCase {
             BigDecimal collectedInCash,
             BigDecimal collectedDigitally,
             BigDecimal openingRouteBase,
-            BigDecimal collectedPlusBase
+            BigDecimal collectedPlusBase,
+            BigDecimal disbursedToday,
+            BigDecimal withdrawnToOfficeToday,
+            BigDecimal signedNetCashFlow
     ) {
+        public DaySettlementSummary(
+                String sessionId,
+                String sessionDate,
+                String collectorId,
+                String collectorName,
+                BigDecimal totalCollected,
+                BigDecimal routeExpenses,
+                BigDecimal netExpectedCash,
+                BigDecimal expectedQuota,
+                boolean isClosed,
+                DailySettlementEntity settlement,
+                List<CashMovementEntity> routeExpensesList,
+                BigDecimal collectedInCash,
+                BigDecimal collectedDigitally,
+                BigDecimal openingRouteBase,
+                BigDecimal collectedPlusBase
+        ) {
+            this(sessionId, sessionDate, collectorId, collectorName, totalCollected, routeExpenses,
+                    netExpectedCash, expectedQuota, isClosed, settlement, routeExpensesList,
+                    collectedInCash, collectedDigitally, openingRouteBase, collectedPlusBase,
+                    BigDecimal.ZERO, BigDecimal.ZERO,
+                    netExpectedCash != null ? netExpectedCash : BigDecimal.ZERO);
+        }
+
         public DaySettlementSummary(
                 String sessionId,
                 String sessionDate,
@@ -421,7 +539,9 @@ public class SettlementUseCase {
             this(sessionId, sessionDate, collectorId, collectorName, totalCollected, routeExpenses,
                     netExpectedCash, expectedQuota, isClosed, settlement, routeExpensesList,
                     collectedInCash, collectedDigitally, BigDecimal.ZERO,
-                    collectedInCash != null ? collectedInCash : BigDecimal.ZERO);
+                    collectedInCash != null ? collectedInCash : BigDecimal.ZERO,
+                    BigDecimal.ZERO, BigDecimal.ZERO,
+                    netExpectedCash != null ? netExpectedCash : BigDecimal.ZERO);
         }
 
         public BigDecimal expectedAmount() {
@@ -481,16 +601,39 @@ public class SettlementUseCase {
                 .map(CashMovementEntity::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        BigDecimal collectedCash = cashCollected(payments);
-        BigDecimal collectedPlusBase = collectedCash.add(safeOpeningBase);
-        BigDecimal netExpectedCash = collectedPlusBase.subtract(routeExpenses);
-        if (netExpectedCash.compareTo(BigDecimal.ZERO) < 0) {
-            netExpectedCash = BigDecimal.ZERO;
-        }
-
         Optional<CollectionSessionEntity> existingSession = sessionRepository.findAll().stream()
                 .filter(s -> dateStr.equals(s.getSessionDate()) && collector.equalsIgnoreCase(s.getCollectorId()))
                 .findFirst();
+
+        String targetRoute = null;
+        if (existingSession.isPresent() && existingSession.get().getRouteId() != null) {
+            targetRoute = normalizeRouteId(existingSession.get().getRouteId());
+        } else {
+            try {
+                targetRoute = normalizeRouteId(resolveRoute(collector));
+            } catch (Exception ignored) {}
+        }
+
+        Optional<DailySettlementEntity> existingSettlementOpt = existingSession
+                .flatMap(s -> settlementRepository.findBySessionId(s.getId()));
+        String closedSettlementId = existingSettlementOpt.map(DailySettlementEntity::getId).orElse(null);
+
+        java.util.Set<String> allLoanIds = (loanRepository != null)
+                ? loanRepository.findAll().stream().map(LoanEntity::getId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet())
+                : java.util.Set.of();
+        DailyRouteOutflows outflows = computeDailyRouteOutflows(targetRoute, dateStr, closedSettlementId, allLoanIds);
+        BigDecimal disbursedToday = outflows.disbursedToday();
+        BigDecimal withdrawnToOfficeToday = outflows.withdrawnToOfficeToday();
+
+        BigDecimal collectedCash = cashCollected(payments);
+        BigDecimal collectedPlusBase = collectedCash.add(safeOpeningBase);
+        BigDecimal signedNetCashFlow = collectedPlusBase
+                .subtract(routeExpenses)
+                .subtract(disbursedToday)
+                .subtract(withdrawnToOfficeToday);
+        BigDecimal netExpectedCash = signedNetCashFlow.compareTo(BigDecimal.ZERO) > 0
+                ? signedNetCashFlow
+                : BigDecimal.ZERO;
 
         CollectionSessionEntity session;
         if (existingSession.isPresent()) {
@@ -527,11 +670,16 @@ public class SettlementUseCase {
                     collectedCash,
                     totalCollected.subtract(collectedCash),
                     safeOpeningBase,
-                    collectedPlusBase
+                    collectedPlusBase,
+                    disbursedToday,
+                    withdrawnToOfficeToday,
+                    signedNetCashFlow
             );
         }
 
-        Optional<DailySettlementEntity> optSettlement = settlementRepository.findBySessionId(session.getId());
+        Optional<DailySettlementEntity> optSettlement = existingSettlementOpt.isPresent()
+                ? existingSettlementOpt
+                : settlementRepository.findBySessionId(session.getId());
         boolean closed = optSettlement.isPresent()
                 || "CERRADA".equalsIgnoreCase(session.getStatus())
                 || "CERRADO".equalsIgnoreCase(session.getStatus());
@@ -541,7 +689,7 @@ public class SettlementUseCase {
                 ? optSettlement.get().getExpectedCollection()
                 : netExpectedCash;
         BigDecimal displayCollectedPlusBase = (closed && optSettlement.isPresent() && optSettlement.get().getExpectedCollection() != null)
-                ? optSettlement.get().getExpectedCollection().add(routeExpenses)
+                ? optSettlement.get().getExpectedCollection().add(routeExpenses).add(disbursedToday).add(withdrawnToOfficeToday)
                 : collectedPlusBase;
         BigDecimal displayOpeningBase = (closed && optSettlement.isPresent() && optSettlement.get().getExpectedCollection() != null)
                 ? displayCollectedPlusBase.subtract(collectedCash).max(BigDecimal.ZERO)
@@ -562,7 +710,10 @@ public class SettlementUseCase {
                 collectedCash,
                 totalCollected.subtract(collectedCash),
                 displayOpeningBase,
-                displayCollectedPlusBase
+                displayCollectedPlusBase,
+                disbursedToday,
+                withdrawnToOfficeToday,
+                closed ? displayExpectedCash : signedNetCashFlow
         );
     }
 
@@ -756,12 +907,23 @@ public class SettlementUseCase {
                 .map(PaymentEntity::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
+        String targetRoute = resolveExistingRouteId(session.getRouteId(), collectorId);
+        java.util.Set<String> allLoanIds = (loanRepository != null)
+                ? loanRepository.findAll().stream().map(LoanEntity::getId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet())
+                : java.util.Set.of();
+        DailyRouteOutflows outflows = computeDailyRouteOutflows(targetRoute, sessionDate, null, allLoanIds);
+        BigDecimal disbursedToday = outflows.disbursedToday();
+        BigDecimal withdrawnToOfficeToday = outflows.withdrawnToOfficeToday();
+
         BigDecimal collectedCash = cashCollected(payments);
         BigDecimal collectedPlusBase = collectedCash.add(safeOpeningBase);
-        BigDecimal netExpectedCash = collectedPlusBase.subtract(totalExpenses);
-        if (netExpectedCash.compareTo(BigDecimal.ZERO) < 0) {
-            netExpectedCash = BigDecimal.ZERO;
-        }
+        BigDecimal signedNetCashFlow = collectedPlusBase
+                .subtract(totalExpenses)
+                .subtract(disbursedToday)
+                .subtract(withdrawnToOfficeToday);
+        BigDecimal netExpectedCash = signedNetCashFlow.compareTo(BigDecimal.ZERO) > 0
+                ? signedNetCashFlow
+                : BigDecimal.ZERO;
 
         BigDecimal difference = actualDelivered.subtract(netExpectedCash);
         boolean hasPayrollReason = safePayroll.compareTo(BigDecimal.ZERO) > 0
@@ -776,6 +938,18 @@ public class SettlementUseCase {
         if (safeOpeningBase.compareTo(BigDecimal.ZERO) > 0) {
             fullJustification.append("Base inicio ruta: ").append(CURRENCY.format(safeOpeningBase))
                     .append(" | Cobrado+Base: ").append(CURRENCY.format(collectedPlusBase));
+        }
+        if (disbursedToday.compareTo(BigDecimal.ZERO) > 0) {
+            if (fullJustification.length() > 0) {
+                fullJustification.append(" | ");
+            }
+            fullJustification.append("Salidas/Desembolsos: ").append(CURRENCY.format(disbursedToday));
+        }
+        if (withdrawnToOfficeToday.compareTo(BigDecimal.ZERO) > 0) {
+            if (fullJustification.length() > 0) {
+                fullJustification.append(" | ");
+            }
+            fullJustification.append("Avances oficina: ").append(CURRENCY.format(withdrawnToOfficeToday));
         }
         if (safeWithdrawToOffice.compareTo(BigDecimal.ZERO) > 0) {
             if (fullJustification.length() > 0) {

@@ -63,7 +63,11 @@ public class SettlementManagementView extends VBox {
     private final TextField txtOpeningBase = new TextField("0");
     private final Label lblCollectedPlusBase = new Label("$ 0");
     private final Label lblRouteExpenses = new Label("$ 0");
+    private final Label lblDisbursedToday = new Label("$ 0");
+    private final Label lblDisbursedSub = new Label("Préstamos y renovaciones en efectivo");
     private final Label lblNetExpected = new Label("$ 0");
+    private final Label lblNetSubtitle = new Label("Cobrado hoy + Base de inicio − Gastos − Salidas en efectivo");
+    private VBox cardNetExpected;
     private boolean updatingOpeningBase = false;
 
     private final TextField txtDelivered = new TextField("0");
@@ -211,6 +215,7 @@ public class SettlementManagementView extends VBox {
         lblCollected.getStyleClass().add("metric-value-green");
         lblCollectedPlusBase.setStyle("-fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: #15803d;");
         lblRouteExpenses.setStyle("-fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: #d97706;");
+        lblDisbursedToday.setStyle("-fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: #86198f;");
         lblNetExpected.setStyle("-fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #2563eb;");
 
         VBox card1 = createMetricCard("1. Cobrado Hoy", lblCollected, "Suma bruta de cuotas cobradas");
@@ -256,16 +261,33 @@ public class SettlementManagementView extends VBox {
 
         VBox cardExpenses = createMetricCard("4. (-) Gastos Operativos Ruta", lblRouteExpenses, "Pinchazos, datos, gasolina");
 
+        VBox cardDisbursed = new VBox(6);
+        cardDisbursed.getStyleClass().add("metric-card");
+        cardDisbursed.setStyle("-fx-background-color: #fdf4ff; -fx-border-color: #f0abfc; -fx-border-radius: 12; -fx-background-radius: 12;");
+        Label lblDisbTitle = new Label("5. (-) Salidas / Desembolsos");
+        lblDisbTitle.getStyleClass().add("metric-title");
+        lblDisbTitle.setStyle("-fx-text-fill: #86198f; -fx-font-weight: bold;");
+        lblDisbursedSub.setStyle("-fx-text-fill: #701a75; -fx-font-size: 11px;");
+        lblDisbursedSub.setWrapText(true);
+        cardDisbursed.getChildren().addAll(lblDisbTitle, lblDisbursedToday, lblDisbursedSub);
+
         HBox.setHgrow(card1, Priority.ALWAYS);
         HBox.setHgrow(cardBase, Priority.ALWAYS);
         HBox.setHgrow(cardPlusBase, Priority.ALWAYS);
         HBox.setHgrow(cardExpenses, Priority.ALWAYS);
-        metrics.getChildren().addAll(card1, cardBase, cardPlusBase, cardExpenses);
+        HBox.setHgrow(cardDisbursed, Priority.ALWAYS);
+        metrics.getChildren().addAll(card1, cardBase, cardPlusBase, cardExpenses, cardDisbursed);
 
-        VBox cardNet = createMetricCard("5. (=) Efectivo Neto a Rendir a Oficina", lblNetExpected, "Cobrado hoy + Base de inicio menos gastos de ruta");
-        cardNet.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #93c5fd; -fx-border-radius: 12; -fx-background-radius: 12;");
+        cardNetExpected = new VBox(6);
+        cardNetExpected.getStyleClass().add("metric-card");
+        cardNetExpected.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #93c5fd; -fx-border-radius: 12; -fx-background-radius: 12;");
+        Label lblNetTitle = new Label("6. (=) Efectivo Neto a Rendir a Oficina");
+        lblNetTitle.getStyleClass().add("metric-title");
+        lblNetSubtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
+        lblNetSubtitle.setWrapText(true);
+        cardNetExpected.getChildren().addAll(lblNetTitle, lblNetExpected, lblNetSubtitle);
 
-        metricsWrapper.getChildren().addAll(metrics, cardNet);
+        metricsWrapper.getChildren().addAll(metrics, cardNetExpected);
         scrollableContent.getChildren().add(metricsWrapper);
     }
 
@@ -865,8 +887,7 @@ public class SettlementManagementView extends VBox {
         BigDecimal openingBase = parseOpeningBase();
 
         currentSummary = settlementUseCase.previewDaySummary(collectorId, date, openingBase);
-        lblCollectedPlusBase.setText(CURRENCY.format(currentSummary.collectedPlusBase()));
-        lblNetExpected.setText(CURRENCY.format(currentSummary.netExpectedCash()));
+        updateCashReconciliationLabels(currentSummary);
 
         // Si el campo de entregado seguía igual al esperado anterior o en 0, actualizar automáticamente al nuevo esperado
         BigDecimal currentDelivered = BigDecimal.ZERO;
@@ -878,6 +899,38 @@ public class SettlementManagementView extends VBox {
         }
         updateTomorrowBasePreview();
         updateDifference();
+    }
+
+    private void updateCashReconciliationLabels(DaySettlementSummary summary) {
+        if (summary == null) return;
+        lblCollectedPlusBase.setText(CURRENCY.format(summary.collectedPlusBase()));
+        lblRouteExpenses.setText(CURRENCY.format(summary.routeExpenses()));
+        BigDecimal disbursed = summary.disbursedToday() != null ? summary.disbursedToday() : BigDecimal.ZERO;
+        BigDecimal withdrawn = summary.withdrawnToOfficeToday() != null ? summary.withdrawnToOfficeToday() : BigDecimal.ZERO;
+        BigDecimal signedNet = summary.signedNetCashFlow() != null ? summary.signedNetCashFlow() : summary.netExpectedCash();
+        lblDisbursedToday.setText(CURRENCY.format(disbursed));
+        if (withdrawn.compareTo(BigDecimal.ZERO) > 0) {
+            lblDisbursedSub.setText("Préstamos/renov. · Avances oficina: " + CURRENCY.format(withdrawn));
+        } else {
+            lblDisbursedSub.setText("Préstamos y renovaciones en efectivo");
+        }
+        lblNetExpected.setText(CURRENCY.format(summary.netExpectedCash()));
+        if (signedNet.compareTo(BigDecimal.ZERO) < 0) {
+            lblNetSubtitle.setText("Hoy salió más en préstamos que Cobrado + Base ("
+                    + CURRENCY.format(summary.collectedPlusBase()) + ") · Balance neto: " + CURRENCY.format(signedNet));
+            lblNetSubtitle.setStyle("-fx-text-fill: #92400e; -fx-font-size: 11px; -fx-font-weight: bold;");
+            if (cardNetExpected != null) {
+                cardNetExpected.setStyle("-fx-background-color: #fffbeb; -fx-border-color: #fcd34d; -fx-border-radius: 12; -fx-background-radius: 12;");
+            }
+        } else {
+            String formula = "Cobrado hoy + Base de inicio − Gastos de ruta − Salidas en efectivo"
+                    + (withdrawn.compareTo(BigDecimal.ZERO) > 0 ? " − Avances a oficina" : "");
+            lblNetSubtitle.setText(formula);
+            lblNetSubtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
+            if (cardNetExpected != null) {
+                cardNetExpected.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #93c5fd; -fx-border-radius: 12; -fx-background-radius: 12;");
+            }
+        }
     }
 
     private void refreshInternal() {
@@ -921,9 +974,7 @@ public class SettlementManagementView extends VBox {
         lblCollected.setText(CURRENCY.format(currentSummary.totalCollected()));
         lblPaymentBreakdown.setText("Efectivo: " + CURRENCY.format(currentSummary.collectedInCash())
                 + " · Digital: " + CURRENCY.format(currentSummary.collectedDigitally()));
-        lblCollectedPlusBase.setText(CURRENCY.format(currentSummary.collectedPlusBase()));
-        lblRouteExpenses.setText(CURRENCY.format(currentSummary.routeExpenses()));
-        lblNetExpected.setText(CURRENCY.format(currentSummary.netExpectedCash()));
+        updateCashReconciliationLabels(currentSummary);
 
         routeExpensesObservable.setAll(currentSummary.routeExpensesList());
 
@@ -1342,6 +1393,8 @@ public class SettlementManagementView extends VBox {
                 currentSummary.collectedDigitally(),
                 currentSummary.openingRouteBase(),
                 currentSummary.routeExpenses(),
+                currentSummary.disbursedToday(),
+                currentSummary.withdrawnToOfficeToday(),
                 currentSummary.netExpectedCash(),
                 currentSummary.isClosed(),
                 currentSummary.settlement() != null ? currentSummary.settlement().getActualCollection() : null,

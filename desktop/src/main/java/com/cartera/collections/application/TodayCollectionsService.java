@@ -288,6 +288,10 @@ public class TodayCollectionsService {
         var allPayments = paymentRepository.findAll();
         var paymentIndex = CashLedger.index(allPayments);
         var allLoans = loanRepository.findAll();
+        Set<String> allLoanIds = allLoans.stream()
+                .map(LoanEntity::getId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
         Map<String, LoanEntity> validLoansById = allLoans.stream()
                 .filter(l -> !"ANULADO".equalsIgnoreCase(l.getStatus()) && !"CANCELLED".equalsIgnoreCase(l.getStatus()))
                 .collect(Collectors.toMap(LoanEntity::getId, l -> l, (a, b) -> a));
@@ -322,6 +326,12 @@ public class TodayCollectionsService {
             if ("COBRO_HISTORICO".equals(cat) || "REVERSO_HISTORICO".equals(cat)) {
                 // Movimientos huérfanos sin comprobante en `payment`: la app móvil nunca suma `COLLECTION`
                 // desde `cash_movements`, sino que contabiliza las cuotas previas amortizadas de créditos `MIGRACION`.
+                continue;
+            }
+            if (("DESEMBOLSO".equals(cat) || "DESEMBOLSO_CREDITO".equals(cat) || "LOAN_DISBURSEMENT".equals(cat))
+                    && m.getReferenceId() != null && !m.getReferenceId().isBlank()
+                    && !allLoanIds.contains(m.getReferenceId())) {
+                // Desembolso huérfano cuyo crédito padre ya fue eliminado definitivamente: no debe abrir hueco en caja.
                 continue;
             }
             if ("PAPELERIA_RENOVACION".equals(cat) && m.getReferenceId() != null) {

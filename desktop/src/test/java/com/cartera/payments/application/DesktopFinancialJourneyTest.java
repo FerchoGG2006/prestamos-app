@@ -112,7 +112,7 @@ class DesktopFinancialJourneyTest {
         String key = UUID.randomUUID().toString();
         var payment = bean(RecordPaymentUseCase.class).execute(command("10000", "EFECTIVO", key));
         var summary = bean(SettlementUseCase.class).getOrCreateDaySummary(collector, LocalDate.now());
-        var closed = bean(SettlementUseCase.class).closeSettlement(summary.sessionId(), n("10000"), "", "usr-admin-1");
+        var closed = bean(SettlementUseCase.class).closeSettlement(summary.sessionId(), summary.netExpectedCash(), "", "usr-admin-1");
         assertThrows(IllegalStateException.class, () -> pay("1000", "EFECTIVO"));
         assertThrows(IllegalStateException.class, () -> bean(ReversePaymentUseCase.class).execute(payment.paymentId(), "After close"));
         assertTrue(bean(RecordPaymentUseCase.class).execute(command("10000", "EFECTIVO", key)).alreadyExisted());

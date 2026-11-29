@@ -1946,9 +1946,13 @@ public class DesktopCloudSyncService {
                             .map(SystemSettingEntity::getSettingValue).orElse(null);
                     String companyCity = settingRepository.findById("company_city")
                             .map(SystemSettingEntity::getSettingValue).orElse(null);
-                    registryClient.patchOfficeProfileAndSettings(
-                            url, key, officeId, companyName, companyPhone, companyCity, mergedSettings
-                    );
+                    if (companyName == null && companyPhone == null && companyCity == null) {
+                        registryClient.patchOfficeSettings(url, key, officeId, mergedSettings);
+                    } else {
+                        registryClient.patchOfficeProfileAndSettings(
+                                url, key, officeId, companyName, companyPhone, companyCity, mergedSettings
+                        );
+                    }
                 } else {
                     registryClient.patchOfficeSettings(url, key, officeId, mergedSettings);
                 }

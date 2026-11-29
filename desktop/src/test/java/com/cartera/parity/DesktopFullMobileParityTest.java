@@ -271,6 +271,17 @@ class DesktopFullMobileParityTest {
                 remoteSettingsHolder[0] = settings.deepCopy();
             }
             @Override
+            public void patchOfficeProfileAndSettings(
+                    String url, String key, String officeId,
+                    String companyName, String supportPhone, String city, ObjectNode settings
+            ) {
+                patchOfficeSettings(url, key, officeId, settings);
+            }
+            @Override
+            public java.util.OptionalLong fetchOfficeSyncVersion(String url, String key) {
+                return java.util.OptionalLong.of(1L);
+            }
+            @Override
             public List<JsonNode> fetchOfficeRows(String url, String key, String table, String officeId) {
                 return tables.getOrDefault(table, List.of());
             }
@@ -529,19 +540,21 @@ class DesktopFullMobileParityTest {
                 new BigDecimal("50000"),
                 new BigDecimal("100000"),
                 new BigDecimal("20000"),
-                new BigDecimal("480000"),
+                new BigDecimal("200000"),
+                BigDecimal.ZERO,
+                new BigDecimal("280000"),
                 true,
-                new BigDecimal("480000"),
+                new BigDecimal("280000"),
                 BigDecimal.ZERO,
                 BigDecimal.ZERO,
-                new BigDecimal("480000"),
+                new BigDecimal("280000"),
                 "Todo cuadrado",
                 ""
         );
-        assertTrue(waMsg.contains("INVERSIONES FBV"));
+        assertTrue(waMsg.contains("Inversiones FBV"));
         assertTrue(waMsg.contains("Ruta 1"));
         assertTrue(waMsg.contains("Carlos Cobrador"));
-        assertTrue(waMsg.contains("JORNADA CERRADA"));
-        assertTrue(waMsg.contains("v" + AppVersion.CURRENT));
+        assertTrue(waMsg.contains("Cerrado"));
+        assertTrue(waMsg.contains("Salidas / Desembolsos"));
     }
 }

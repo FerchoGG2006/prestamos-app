@@ -195,6 +195,36 @@ public final class WhatsAppReceiptUtil {
             String notes,
             String denominationsBlock
     ) {
+        return generateDailySettlementMessage(
+                companyName, routeName, dateStr, collectorName,
+                totalCollected, collectedInCash, collectedDigitally,
+                openingRouteBase, routeExpenses, BigDecimal.ZERO, BigDecimal.ZERO,
+                netExpectedCash, isClosed, actualDelivered, cashDifference,
+                withdrawToOffice, projectedTomorrowBase, notes, denominationsBlock
+        );
+    }
+
+    public static String generateDailySettlementMessage(
+            String companyName,
+            String routeName,
+            String dateStr,
+            String collectorName,
+            BigDecimal totalCollected,
+            BigDecimal collectedInCash,
+            BigDecimal collectedDigitally,
+            BigDecimal openingRouteBase,
+            BigDecimal routeExpenses,
+            BigDecimal disbursedToday,
+            BigDecimal withdrawnToOfficeToday,
+            BigDecimal netExpectedCash,
+            boolean isClosed,
+            BigDecimal actualDelivered,
+            BigDecimal cashDifference,
+            BigDecimal withdrawToOffice,
+            BigDecimal projectedTomorrowBase,
+            String notes,
+            String denominationsBlock
+    ) {
         String comp = (companyName != null && !companyName.isBlank()) ? companyName.trim() : "Kredia";
         String route = (routeName != null && !routeName.isBlank()) ? routeName.trim() : "Ruta";
         StringBuilder sb = new StringBuilder();
@@ -206,6 +236,12 @@ public final class WhatsAppReceiptUtil {
                 .append(" · Dig ").append(formatCurrencyPlain(collectedDigitally)).append(")\n");
         sb.append("Base inicio: ").append(formatCurrencyPlain(openingRouteBase))
                 .append(" · Gastos: ").append(formatCurrencyPlain(routeExpenses)).append("\n");
+        if (disbursedToday != null && disbursedToday.compareTo(BigDecimal.ZERO) > 0) {
+            sb.append("Salidas / Desembolsos: -").append(formatCurrencyPlain(disbursedToday)).append("\n");
+        }
+        if (withdrawnToOfficeToday != null && withdrawnToOfficeToday.compareTo(BigDecimal.ZERO) > 0) {
+            sb.append("Avances a oficina: -").append(formatCurrencyPlain(withdrawnToOfficeToday)).append("\n");
+        }
         sb.append("*A entregar:* ").append(formatCurrencyPlain(netExpectedCash));
         if (isClosed && actualDelivered != null) {
             sb.append(" (Entregado ").append(formatCurrencyPlain(actualDelivered));
