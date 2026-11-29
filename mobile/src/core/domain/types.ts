@@ -415,5 +415,7 @@ export interface OfficeCompanyConfig {
   licensePlan?: 'LIFETIME' | 'MONTHLY' | 'ANNUAL';    // Modalidad de licencia
   licenseExpiresAt?: string | null; // Fecha ISO de expiración opcional (null = vitalicia)
   cloudSessionToken?: string;       // Token de sesión criptográfico emitido tras autenticar (x-kredia-session)
+  settingsUpdatedAt?: string;       // ISO timestamp del último cambio de políticas/perfil de oficina (LWW)
+  settingsLocalDirty?: boolean;     // true solo cuando un Admin modificó políticas localmente pendientes de subir
 }
 

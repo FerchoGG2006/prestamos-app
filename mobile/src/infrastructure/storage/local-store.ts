@@ -853,15 +853,80 @@ class LocalStore {
     this.notify(false);
   }
 
-  public async updateOfficeConfig(config: Partial<OfficeCompanyConfig>): Promise<OfficeCompanyConfig> {
-    this.officeConfig = { ...this.officeConfig, ...config };
+  private static readonly SYNC_METADATA_CONFIG_KEYS = new Set<string>([
+    'lastSyncedAt',
+    'cloudSessionToken',
+    'licenseStatus',
+    'licensePlan',
+    'licenseExpiresAt',
+    'settingsLocalDirty',
+    'settingsUpdatedAt',
+  ]);
+
+  private static readonly POLICY_AND_COMPANY_CONFIG_KEYS = new Set<string>([
+    'companyName',
+    'taxId',
+    'city',
+    'address',
+    'supportPhone',
+    'receiptFooterMessage',
+    'paperworkFeeEnabled',
+    'paperworkRate',
+    'defaultInterestRate',
+    'defaultInstallmentsCount',
+    'defaultFrequency',
+    'excludeSundays',
+    'graceDays',
+    'allowRouteNewLoans',
+    'allowCollectorExpenses',
+    'allowRouteReorder',
+    'allowPartialPayments',
+    'maxNewLoanLimit',
+    'routeInitialCashBase',
+    'recoveryPin',
+  ]);
+
+  public isSettingsLocalDirty(): boolean {
+    return Boolean(this.officeConfig.settingsLocalDirty);
+  }
+
+  public async clearSettingsLocalDirty(syncedAt?: string): Promise<void> {
+    if (!this.officeConfig.settingsLocalDirty && (!syncedAt || this.officeConfig.settingsUpdatedAt === syncedAt)) {
+      return;
+    }
+    this.officeConfig = {
+      ...this.officeConfig,
+      settingsLocalDirty: false,
+      ...(syncedAt ? { settingsUpdatedAt: syncedAt } : {}),
+    };
     await safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig));
+    this.notify(false);
+  }
+
+  public async updateOfficeConfig(
+    config: Partial<OfficeCompanyConfig>,
+    options?: { markPoliciesDirty?: boolean }
+  ): Promise<OfficeCompanyConfig> {
     const keys = Object.keys(config);
+    const hasPolicyOrCompanyChange =
+      options?.markPoliciesDirty !== false &&
+      keys.some((k) => LocalStore.POLICY_AND_COMPANY_CONFIG_KEYS.has(k));
+
+    const nextConfig: OfficeCompanyConfig = {
+      ...this.officeConfig,
+      ...config,
+      ...(hasPolicyOrCompanyChange
+        ? {
+            settingsLocalDirty: true,
+            settingsUpdatedAt: config.settingsUpdatedAt || new Date().toISOString(),
+          }
+        : {}),
+    };
+    this.officeConfig = nextConfig;
+    await safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig));
     const isSyncMetadataOnly =
       keys.length > 0 &&
-      keys.every((k) =>
-        ['lastSyncedAt', 'cloudSessionToken', 'licenseStatus', 'licensePlan', 'licenseExpiresAt'].includes(k)
-      );
+      keys.every((k) => LocalStore.SYNC_METADATA_CONFIG_KEYS.has(k));
     this.notify(!isSyncMetadataOnly);
     return { ...this.officeConfig };
   }
@@ -1044,17 +1109,102 @@ class LocalStore {
         }
       }
 
+      const remoteSettingsUpdatedAt =
+        (typeof rSettings.settingsUpdatedAt === 'string' && rSettings.settingsUpdatedAt.trim()) ||
+        (typeof remote.office?.updated_at === 'string' && remote.office.updated_at.trim()) ||
+        '';
+      const localSettingsUpdatedAt = (this.officeConfig.settingsUpdatedAt || '').trim();
+      const shouldApplyRemotePolicies =
+        !this.officeConfig.settingsLocalDirty ||
+        (Boolean(remoteSettingsUpdatedAt) &&
+          (!localSettingsUpdatedAt || remoteSettingsUpdatedAt >= localSettingsUpdatedAt));
+
+      const validFrequencies = new Set<LoanFrequency>([
+        'DAILY',
+        'WEEKLY',
+        'BIWEEKLY',
+        'MONTHLY',
+        'FIXED_DATE',
+      ]);
+      const remoteFreqCandidate =
+        typeof rSettings.defaultFrequency === 'string'
+          ? (rSettings.defaultFrequency.trim().toUpperCase() as LoanFrequency)
+          : undefined;
+      const remoteFreq =
+        remoteFreqCandidate && validFrequencies.has(remoteFreqCandidate)
+          ? remoteFreqCandidate
+          : undefined;
+
+      const remotePolicyPatch: Partial<OfficeCompanyConfig> = shouldApplyRemotePolicies
+        ? {
+            ...(typeof remote.office?.company_name === 'string' && remote.office.company_name.trim()
+              ? { companyName: remote.office.company_name.trim() }
+              : {}),
+            ...(typeof remote.office?.tax_id === 'string' && remote.office.tax_id.trim()
+              ? { taxId: remote.office.tax_id.trim() }
+              : {}),
+            ...(typeof remote.office?.city === 'string' && remote.office.city.trim()
+              ? { city: remote.office.city.trim() }
+              : {}),
+            ...(typeof remote.office?.address === 'string' && remote.office.address.trim()
+              ? { address: remote.office.address.trim() }
+              : {}),
+            ...(typeof remote.office?.support_phone === 'string' && remote.office.support_phone.trim()
+              ? { supportPhone: remote.office.support_phone.trim() }
+              : {}),
+            ...(typeof rSettings.receiptFooterMessage === 'string'
+              ? { receiptFooterMessage: rSettings.receiptFooterMessage }
+              : {}),
+            ...(typeof rSettings.paperworkFeeEnabled === 'boolean'
+              ? { paperworkFeeEnabled: rSettings.paperworkFeeEnabled }
+              : {}),
+            ...(typeof rSettings.paperworkRate === 'number' && Number.isFinite(rSettings.paperworkRate)
+              ? { paperworkRate: Math.max(0, rSettings.paperworkRate) }
+              : {}),
+            ...(typeof rSettings.defaultInterestRate === 'number' &&
+            Number.isFinite(rSettings.defaultInterestRate) &&
+            rSettings.defaultInterestRate > 0
+              ? { defaultInterestRate: rSettings.defaultInterestRate }
+              : {}),
+            ...(typeof rSettings.defaultInstallmentsCount === 'number' &&
+            Number.isFinite(rSettings.defaultInstallmentsCount) &&
+            rSettings.defaultInstallmentsCount > 0
+              ? { defaultInstallmentsCount: Math.round(rSettings.defaultInstallmentsCount) }
+              : {}),
+            ...(remoteFreq ? { defaultFrequency: remoteFreq } : {}),
+            ...(typeof rSettings.excludeSundays === 'boolean'
+              ? { excludeSundays: rSettings.excludeSundays }
+              : {}),
+            ...(typeof rSettings.graceDays === 'number' && Number.isFinite(rSettings.graceDays)
+              ? { graceDays: Math.max(0, Math.round(rSettings.graceDays)) }
+              : {}),
+            ...(typeof rSettings.allowRouteNewLoans === 'boolean'
+              ? { allowRouteNewLoans: rSettings.allowRouteNewLoans }
+              : {}),
+            ...(typeof rSettings.allowCollectorExpenses === 'boolean'
+              ? { allowCollectorExpenses: rSettings.allowCollectorExpenses }
+              : {}),
+            ...(typeof rSettings.allowRouteReorder === 'boolean'
+              ? { allowRouteReorder: rSettings.allowRouteReorder }
+              : {}),
+            ...(typeof rSettings.allowPartialPayments === 'boolean'
+              ? { allowPartialPayments: rSettings.allowPartialPayments }
+              : {}),
+            ...(typeof rSettings.maxNewLoanLimit === 'number' && Number.isFinite(rSettings.maxNewLoanLimit)
+              ? { maxNewLoanLimit: Math.max(0, Math.round(rSettings.maxNewLoanLimit)) }
+              : {}),
+            ...(typeof rSettings.routeInitialCashBase === 'number' &&
+            Number.isFinite(rSettings.routeInitialCashBase)
+              ? { routeInitialCashBase: Math.max(0, Math.round(rSettings.routeInitialCashBase)) }
+              : {}),
+            ...(remoteSettingsUpdatedAt ? { settingsUpdatedAt: remoteSettingsUpdatedAt } : {}),
+            settingsLocalDirty: false,
+          }
+        : {};
+
       this.officeConfig = {
         ...this.officeConfig,
-        ...(typeof rSettings.paperworkFeeEnabled === 'boolean'
-          ? { paperworkFeeEnabled: rSettings.paperworkFeeEnabled }
-          : {}),
-        ...(typeof rSettings.paperworkRate === 'number'
-          ? { paperworkRate: rSettings.paperworkRate }
-          : {}),
-        ...(typeof rSettings.excludeSundays === 'boolean'
-          ? { excludeSundays: rSettings.excludeSundays }
-          : {}),
+        ...remotePolicyPatch,
         dailyOpeningBaseByRouteDate: mergedMap,
         dailyOpeningBaseMeta: mergedMeta,
       };
@@ -2941,7 +3091,19 @@ class LocalStore {
     photoUri?: string;
     videoUri?: string;
     mediaType?: 'PHOTO' | 'VIDEO' | 'NONE';
+    callerRole?: UserRole;
   }): Promise<{ loan: Loan; installments: Installment[]; paperworkFee: number }> {
+    if (params.callerRole === 'COBRADOR') {
+      if (this.officeConfig.allowRouteNewLoans === false) {
+        throw new Error('La oficina desactivó la creación de préstamos desde ruta para cobradores.');
+      }
+      const maxLimit = Number(this.officeConfig.maxNewLoanLimit) || 0;
+      if (maxLimit > 0 && params.principal > maxLimit) {
+        throw new Error(
+          `El monto supera el tope máximo permitido por la oficina ($${maxLimit.toLocaleString('es-CO')}).`
+        );
+      }
+    }
     const customer = this.customers.find((c) => c.id === params.customerId);
     if (!customer) throw new Error('Cliente no encontrado');
 
@@ -4095,7 +4257,11 @@ class LocalStore {
     todayStr: string;
     routeId?: string;
     collectorId?: string;
+    callerRole?: UserRole;
   }): Promise<CashMovement> {
+    if (params.callerRole === 'COBRADOR' && this.officeConfig.allowCollectorExpenses === false) {
+      throw new Error('La oficina desactivó el registro de gastos de ruta para cobradores.');
+    }
     const routeId =
       (params.routeId && params.routeId !== 'ALL' ? params.routeId : undefined) ||
       this.activeSession?.routeId ||

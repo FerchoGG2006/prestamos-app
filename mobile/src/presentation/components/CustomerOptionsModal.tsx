@@ -38,7 +38,7 @@ interface CustomerOptionsModalProps {
   onClose: () => void;
   onViewDetail: (customer: Customer) => void;
   onEditCustomer: (customer: Customer) => void;
-  onNewLoan: (customer: Customer) => void;
+  onNewLoan?: (customer: Customer) => void;
   onFixedDateLoan?: (customer: Customer) => void;
   onViewHistory: (customer: Customer) => void;
   onPromiseLoan?: (customer: Customer, loan: Loan) => void;
@@ -235,50 +235,54 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
             </TouchableOpacity>
 
             {/* Opción 2: Otorgar Nuevo Crédito */}
-            <TouchableOpacity
-              style={styles.optionItem}
-              activeOpacity={0.7}
-              onPress={() => {
-                onClose();
-                onNewLoan(customer);
-              }}
-            >
-              <View style={[styles.optionIconBox, { backgroundColor: '#eff6ff' }]}>
-                <CreditCard size={20} color="#2563eb" />
-              </View>
-              <View style={styles.optionTextBox}>
-                <Text style={styles.optionTitle}>+ Otorgar Nuevo Crédito</Text>
-                <Text style={styles.optionSubtitle}>
-                  Crear nuevo préstamo asignado a este cliente
-                </Text>
-              </View>
-              <ChevronRight size={18} color="#94a3b8" />
-            </TouchableOpacity>
+            {onNewLoan && (
+              <TouchableOpacity
+                style={styles.optionItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onClose();
+                  onNewLoan(customer);
+                }}
+              >
+                <View style={[styles.optionIconBox, { backgroundColor: '#eff6ff' }]}>
+                  <CreditCard size={20} color="#2563eb" />
+                </View>
+                <View style={styles.optionTextBox}>
+                  <Text style={styles.optionTitle}>+ Otorgar Nuevo Crédito</Text>
+                  <Text style={styles.optionSubtitle}>
+                    Crear nuevo préstamo asignado a este cliente
+                  </Text>
+                </View>
+                <ChevronRight size={18} color="#94a3b8" />
+              </TouchableOpacity>
+            )}
 
             {/* Opción Fecha Fija */}
-            <TouchableOpacity
-              style={styles.optionItem}
-              activeOpacity={0.7}
-              onPress={() => {
-                onClose();
-                if (onFixedDateLoan) {
-                  onFixedDateLoan(customer);
-                } else {
-                  onNewLoan(customer);
-                }
-              }}
-            >
-              <View style={[styles.optionIconBox, { backgroundColor: '#f0fdf4' }]}>
-                <Calendar size={20} color="#15803d" />
-              </View>
-              <View style={styles.optionTextBox}>
-                <Text style={styles.optionTitle}>Fecha Fija (1 Cuota a Plazo)</Text>
-                <Text style={styles.optionSubtitle}>
-                  Crédito a cancelar en una fecha fija convenida
-                </Text>
-              </View>
-              <ChevronRight size={18} color="#94a3b8" />
-            </TouchableOpacity>
+            {(onFixedDateLoan || onNewLoan) && (
+              <TouchableOpacity
+                style={styles.optionItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onClose();
+                  if (onFixedDateLoan) {
+                    onFixedDateLoan(customer);
+                  } else if (onNewLoan) {
+                    onNewLoan(customer);
+                  }
+                }}
+              >
+                <View style={[styles.optionIconBox, { backgroundColor: '#f0fdf4' }]}>
+                  <Calendar size={20} color="#15803d" />
+                </View>
+                <View style={styles.optionTextBox}>
+                  <Text style={styles.optionTitle}>Fecha Fija (1 Cuota a Plazo)</Text>
+                  <Text style={styles.optionSubtitle}>
+                    Crédito a cancelar en una fecha fija convenida
+                  </Text>
+                </View>
+                <ChevronRight size={18} color="#94a3b8" />
+              </TouchableOpacity>
+            )}
 
             {/* Opción 3: Historial Crediticio */}
             <TouchableOpacity

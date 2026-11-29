@@ -72,6 +72,7 @@ public class ConfigurationView extends VBox {
     private final DatabaseBackupService databaseBackupService;
     private final Stage ownerStage;
     private Runnable onRoutesChanged;
+    private Runnable onSettingsChanged;
 
     // 1. Datos de la Empresa / Sede
     private final TextField txtCompanyName = new TextField();
@@ -135,6 +136,34 @@ public class ConfigurationView extends VBox {
 
     public void setOnRoutesChanged(Runnable onRoutesChanged) {
         this.onRoutesChanged = onRoutesChanged;
+    }
+
+    public void setOnSettingsChanged(Runnable onSettingsChanged) {
+        this.onSettingsChanged = onSettingsChanged;
+    }
+
+    /**
+     * Refresca parámetros, rutas y usuarios cuando llega una actualización remota desde Mobile/Web,
+     * evitando sobrescribir los campos mientras el administrador está escribiendo activamente.
+     */
+    public void refreshFromRemoteSync() {
+        boolean typingInTextFields = txtCompanyName.isFocused()
+                || txtPhone.isFocused()
+                || txtCity.isFocused()
+                || txtPaperworkFee.isFocused()
+                || txtDefaultInterest.isFocused()
+                || txtMaxNewLoanAmount.isFocused();
+        if (!typingInTextFields) {
+            loadSettings();
+        }
+        List<AppUserEntity> list = userRepository.findAll();
+        userList.setAll(list);
+        userTable.refresh();
+        if (routeRepository != null) {
+            routeList.setAll(routeRepository.findAll());
+            routeTable.refresh();
+        }
+        updateBackupCounterLabel();
     }
 
     private void buildHeader() {
@@ -1003,6 +1032,7 @@ public class ConfigurationView extends VBox {
                     currentlyActive ? "INACTIVO" : "ACTIVO",
                     "Cambio de estado de usuario en Configuración", now));
             refreshUsers();
+            if (onSettingsChanged != null) onSettingsChanged.run();
         } catch (Exception ex) {
             Alert err = new Alert(Alert.AlertType.ERROR, ex.getMessage());
             err.initOwner(ownerStage);
@@ -1099,6 +1129,7 @@ public class ConfigurationView extends VBox {
                 ));
 
                 refreshUsers();
+                if (onSettingsChanged != null) onSettingsChanged.run();
                 dialog.close();
             } catch (Exception ex) {
                 lblErr.setText(ex.getMessage());
@@ -1188,10 +1219,16 @@ public class ConfigurationView extends VBox {
             settingRepository.save(new SystemSettingEntity("route_allow_expenses", String.valueOf(chkRouteAllowExpenses.isSelected()), now));
             settingRepository.save(new SystemSettingEntity("route_allow_reorder", String.valueOf(chkRouteAllowReorder.isSelected()), now));
             settingRepository.save(new SystemSettingEntity("route_allow_partial_payments", String.valueOf(chkRouteAllowPartialPayments.isSelected()), now));
+            String updatedAtIso = java.time.Instant.now().toString();
             settingRepository.save(new SystemSettingEntity(
                     com.cartera.sync.application.DesktopCloudSyncService.KEY_SETTINGS_LOCAL_DIRTY,
                     "true",
-                    java.time.Instant.now().toString()
+                    updatedAtIso
+            ));
+            settingRepository.save(new SystemSettingEntity(
+                    com.cartera.sync.application.DesktopCloudSyncService.KEY_SETTINGS_UPDATED_AT,
+                    updatedAtIso,
+                    updatedAtIso
             ));
 
             auditLogRepository.save(new AuditLogEntity(
@@ -1209,10 +1246,13 @@ public class ConfigurationView extends VBox {
                     now
             ));
 
-            lblParamsFeedback.setText("Parámetros y políticas operativas actualizados y auditados con éxito.");
+            lblParamsFeedback.setText("Parámetros y políticas operativas actualizados y sincronizados con éxito.");
             lblParamsFeedback.setStyle("-fx-text-fill: #059669; -fx-background-color: #ecfdf5; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-padding: 6 10; -fx-background-radius: 6;");
             lblParamsFeedback.setVisible(true);
             lblParamsFeedback.setManaged(true);
+            if (onSettingsChanged != null) {
+                onSettingsChanged.run();
+            }
         } catch (Exception ex) {
             lblParamsFeedback.setText("Error: " + ex.getMessage());
             lblParamsFeedback.setStyle("-fx-text-fill: #dc2626; -fx-background-color: #fef2f2; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-padding: 6 10; -fx-background-radius: 6;");
@@ -1320,6 +1360,7 @@ public class ConfigurationView extends VBox {
                 ));
 
                 refreshUsers();
+                if (onSettingsChanged != null) onSettingsChanged.run();
                 dialog.close();
             } catch (Exception ex) {
                 lblErr.setText(ex.getMessage());

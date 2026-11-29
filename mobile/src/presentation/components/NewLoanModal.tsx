@@ -369,10 +369,27 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
 
   const handleCreateLoan = async (keepOpenForNextTaco: boolean = false) => {
     setFormError('');
+    if (withLoan && isCollector && officeConfig.allowRouteNewLoans === false) {
+      const msg = 'La oficina desactivó la creación de nuevos préstamos desde ruta para cobradores.';
+      setFormError(msg);
+      Alert.alert('Acción restringida por oficina', msg);
+      return;
+    }
     if (withLoan && principal <= 0) {
       const msg = 'Ingrese un monto de capital mayor a $0.';
       setFormError(msg);
       Alert.alert('Capital inválido', msg);
+      return;
+    }
+    if (
+      withLoan &&
+      isCollector &&
+      (officeConfig.maxNewLoanLimit || 0) > 0 &&
+      principal > officeConfig.maxNewLoanLimit
+    ) {
+      const msg = `El monto ingresado (${formatCOP(principal)}) supera el tope máximo permitido por la oficina para préstamos nuevos (${formatCOP(officeConfig.maxNewLoanLimit)}).`;
+      setFormError(msg);
+      Alert.alert('Tope de crédito excedido', msg);
       return;
     }
     if (withLoan && !isFixedDate && installmentCount <= 0) {
@@ -492,6 +509,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           todayStr,
           isCardMigration: effectiveMigration,
           paidInstallmentNumbers: effectiveMigration ? paidInstallmentNums : undefined,
+          callerRole: isCollector ? 'COBRADOR' : 'ADMIN',
         });
 
         if (effectiveMigration) {

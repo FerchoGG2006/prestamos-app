@@ -106,6 +106,17 @@ public class SettlementManagementView extends VBox {
     private final TableView<DailySettlementEntity> historyTable = new TableView<>();
 
     private final VBox scrollableContent = new VBox(18);
+    private Runnable onDataChanged;
+
+    public void setOnDataChanged(Runnable onDataChanged) {
+        this.onDataChanged = onDataChanged;
+    }
+
+    private void notifyDataChanged() {
+        if (onDataChanged != null) {
+            onDataChanged.run();
+        }
+    }
 
     public SettlementManagementView(SettlementUseCase settlementUseCase, DailySettlementRepository settlementRepository) {
         this(settlementUseCase, settlementRepository, null, null, null);
@@ -1058,6 +1069,7 @@ public class SettlementManagementView extends VBox {
         RouteExpenseDialog.show(ownerStage, collectorId, routeId, targetDate, settlementUseCase, saved -> {
             if (saved) {
                 refresh();
+                notifyDataChanged();
             }
         });
     }
@@ -1117,6 +1129,7 @@ public class SettlementManagementView extends VBox {
             );
 
             refresh();
+            notifyDataChanged();
 
             lblFeedback.setText("Liquidación diaria cerrada con éxito. El arqueo ha quedado registrado.");
             lblFeedback.setStyle("-fx-text-fill: #10b981; -fx-background-color: rgba(16, 185, 129, 0.15); -fx-padding: 8 12; -fx-background-radius: 6;");
@@ -1248,6 +1261,7 @@ public class SettlementManagementView extends VBox {
             if (routeId != null && !routeId.isBlank()) {
                 BigDecimal val = parseOpeningBase();
                 settlementUseCase.saveOpeningRouteBase(routeId, date, val);
+                notifyDataChanged();
             }
         } catch (Exception ignored) {}
     }
@@ -1270,6 +1284,7 @@ public class SettlementManagementView extends VBox {
                 updatingOpeningBase = false;
             }
             recalculateFromOpeningBase();
+            notifyDataChanged();
             lblFeedback.setText("Base de inicio restaurada al cálculo automático: " + CURRENCY.format(auto));
             lblFeedback.setStyle("-fx-text-fill: #0369a1; -fx-background-color: #f0f9ff; -fx-padding: 8 12; -fx-background-radius: 6;");
             lblFeedback.setVisible(true);

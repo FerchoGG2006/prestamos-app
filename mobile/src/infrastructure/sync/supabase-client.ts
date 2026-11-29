@@ -311,50 +311,112 @@ class SupabaseSyncService {
   }
 
   /**
-   * Sube o actualiza la oficina en la nube (Multi-Tenant)
+   * Sube o actualiza la oficina en la nube (Multi-Tenant) respetando LWW y evitando
+   * sobrescribir políticas de oficina desde dispositivos de cobrador o teléfonos sin cambios.
    */
   public async upsertOffice(
     officeId: string,
     config: OfficeCompanyConfig,
-    followUp?: { promises?: PaymentPromise[]; nonPaymentVisits?: NonPaymentVisit[] }
+    followUp?: { promises?: PaymentPromise[]; nonPaymentVisits?: NonPaymentVisit[] },
+    options?: { includePolicies?: boolean }
   ): Promise<boolean> {
     if (!this.client) return false;
     try {
       const { data: existingOffice } = await this.client
         .from('offices')
-        .select('settings')
+        .select('company_name, tax_id, city, address, support_phone, recovery_pin, settings, updated_at')
         .eq('id', officeId)
         .maybeSingle();
-      const mergedOpening = this.mergeOpeningBaseSettings(existingOffice?.settings, config);
-      const mergedPromises = this.mergePromisesSettings(existingOffice?.settings, followUp?.promises);
-      const mergedVisits = this.mergeNonPaymentVisitsSettings(existingOffice?.settings, followUp?.nonPaymentVisits);
 
-      const { error } = await this.client.from('offices').upsert({
+      const existingSettings =
+        existingOffice?.settings && typeof existingOffice.settings === 'object'
+          ? (existingOffice.settings as Record<string, any>)
+          : {};
+
+      const mergedOpening = this.mergeOpeningBaseSettings(existingSettings, config);
+      const mergedPromises = this.mergePromisesSettings(existingSettings, followUp?.promises);
+      const mergedVisits = this.mergeNonPaymentVisitsSettings(existingSettings, followUp?.nonPaymentVisits);
+
+      const includePolicies = options?.includePolicies === true;
+      const remoteSettingsUpdatedAt =
+        typeof existingSettings.settingsUpdatedAt === 'string'
+          ? existingSettings.settingsUpdatedAt.trim()
+          : '';
+      const localSettingsUpdatedAt = (config.settingsUpdatedAt || '').trim();
+      const applyLocalPolicies =
+        !existingOffice ||
+        (includePolicies &&
+          (!remoteSettingsUpdatedAt ||
+            !localSettingsUpdatedAt ||
+            localSettingsUpdatedAt >= remoteSettingsUpdatedAt));
+
+      const nextSettings: Record<string, any> = {
+        ...existingSettings,
+        dailyOpeningBaseByRouteDate: mergedOpening.dailyOpeningBaseByRouteDate,
+        dailyOpeningBaseMeta: mergedOpening.dailyOpeningBaseMeta,
+        ...(mergedPromises.length > 0 ? { desktopPromises: mergedPromises } : {}),
+        ...(mergedVisits.length > 0 ? { nonPaymentVisits: mergedVisits } : {}),
+      };
+
+      if (applyLocalPolicies) {
+        nextSettings.defaultInterestRate = config.defaultInterestRate;
+        nextSettings.defaultInstallmentsCount = config.defaultInstallmentsCount;
+        nextSettings.defaultFrequency = config.defaultFrequency;
+        nextSettings.excludeSundays = config.excludeSundays;
+        nextSettings.paperworkFeeEnabled = config.paperworkFeeEnabled ?? true;
+        nextSettings.paperworkRate = config.paperworkRate;
+        nextSettings.graceDays = config.graceDays ?? 0;
+        nextSettings.receiptFooterMessage = config.receiptFooterMessage ?? '';
+        nextSettings.allowRouteNewLoans = config.allowRouteNewLoans ?? true;
+        nextSettings.allowCollectorExpenses = config.allowCollectorExpenses ?? true;
+        nextSettings.allowRouteReorder = config.allowRouteReorder ?? false;
+        nextSettings.allowPartialPayments = config.allowPartialPayments ?? true;
+        nextSettings.maxNewLoanLimit = config.maxNewLoanLimit ?? 500000;
+        nextSettings.routeInitialCashBase = config.routeInitialCashBase ?? 0;
+        nextSettings.settingsUpdatedAt = localSettingsUpdatedAt || new Date().toISOString();
+      } else if (existingOffice) {
+        // Evitar escrituras redundantes en `offices` (y saltos de sync_version) si solo venimos a subir cobros/clientes
+        const openingChanged =
+          JSON.stringify(existingSettings.dailyOpeningBaseByRouteDate || {}) !==
+            JSON.stringify(mergedOpening.dailyOpeningBaseByRouteDate || {}) ||
+          JSON.stringify(existingSettings.dailyOpeningBaseMeta || {}) !==
+            JSON.stringify(mergedOpening.dailyOpeningBaseMeta || {});
+        const promisesChanged =
+          mergedPromises.length > 0 &&
+          JSON.stringify(existingSettings.desktopPromises || []) !== JSON.stringify(mergedPromises);
+        const visitsChanged =
+          mergedVisits.length > 0 &&
+          JSON.stringify(existingSettings.nonPaymentVisits || []) !== JSON.stringify(mergedVisits);
+        if (!openingChanged && !promisesChanged && !visitsChanged) {
+          return true;
+        }
+      }
+
+      const payload: Record<string, any> = {
         id: officeId,
-        company_name: config.companyName || 'Mi Oficina',
-        tax_id: config.taxId || '',
-        city: config.city || '',
-        address: config.address || '',
-        support_phone: config.supportPhone || '',
-        recovery_pin: config.recoveryPin || '',
-        settings: {
-          ...(existingOffice?.settings && typeof existingOffice.settings === 'object'
-            ? existingOffice.settings
-            : {}),
-          defaultInterestRate: config.defaultInterestRate,
-          defaultInstallmentsCount: config.defaultInstallmentsCount,
-          defaultFrequency: config.defaultFrequency,
-          excludeSundays: config.excludeSundays,
-          paperworkFeeEnabled: config.paperworkFeeEnabled,
-          paperworkRate: config.paperworkRate,
-          routeInitialCashBase: config.routeInitialCashBase,
-          dailyOpeningBaseByRouteDate: mergedOpening.dailyOpeningBaseByRouteDate,
-          dailyOpeningBaseMeta: mergedOpening.dailyOpeningBaseMeta,
-          ...(mergedPromises.length > 0 ? { desktopPromises: mergedPromises } : {}),
-          ...(mergedVisits.length > 0 ? { nonPaymentVisits: mergedVisits } : {}),
-        },
+        company_name: applyLocalPolicies
+          ? config.companyName || existingOffice?.company_name || 'Mi Oficina'
+          : existingOffice?.company_name || config.companyName || 'Mi Oficina',
+        tax_id: applyLocalPolicies
+          ? config.taxId || ''
+          : existingOffice?.tax_id ?? config.taxId ?? '',
+        city: applyLocalPolicies
+          ? config.city || ''
+          : existingOffice?.city ?? config.city ?? '',
+        address: applyLocalPolicies
+          ? config.address || ''
+          : existingOffice?.address ?? config.address ?? '',
+        support_phone: applyLocalPolicies
+          ? config.supportPhone || ''
+          : existingOffice?.support_phone ?? config.supportPhone ?? '',
+        recovery_pin: applyLocalPolicies
+          ? config.recoveryPin || existingOffice?.recovery_pin || ''
+          : existingOffice?.recovery_pin ?? config.recoveryPin ?? '',
+        settings: nextSettings,
         updated_at: new Date().toISOString(),
-      });
+      };
+
+      const { error } = await this.client.from('offices').upsert(payload);
       if (error) throw error;
       return true;
     } catch (err) {
@@ -1168,6 +1230,42 @@ class SupabaseSyncService {
       };
     } catch {
       return { active: false, status: 'ACTIVE', expiresAt: null, networkError: true };
+    }
+  }
+
+  /**
+   * Consulta ultrarrápida (~40 bytes) del cursor monotónico `sync_version` de la oficina
+   * para detectar en tiempo real cambios originados en Desktop u otro móvil sin descargar tablas.
+   */
+  public async getOfficeSyncVersion(): Promise<{
+    ok: boolean;
+    syncVersion: number;
+    updatedAt?: string;
+    sessionInvalid?: boolean;
+    networkError?: boolean;
+  }> {
+    if (!this.client || !this.sessionToken) {
+      return { ok: false, syncVersion: 0, sessionInvalid: true };
+    }
+    try {
+      const { data, error } = await this.client.rpc('get_office_sync_version');
+      if (error) {
+        return { ok: false, syncVersion: 0, networkError: true };
+      }
+      if (!data?.ok) {
+        return {
+          ok: false,
+          syncVersion: 0,
+          sessionInvalid: Boolean(data?.session_invalid),
+        };
+      }
+      return {
+        ok: true,
+        syncVersion: Number(data.sync_version) || 0,
+        updatedAt: data.updated_at ? String(data.updated_at) : undefined,
+      };
+    } catch {
+      return { ok: false, syncVersion: 0, networkError: true };
     }
   }
 

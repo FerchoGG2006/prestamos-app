@@ -207,13 +207,40 @@ public class SupabaseRegistryClient {
     }
 
     public void patchOfficeSettings(String supabaseUrl, String apiKey, String officeId, ObjectNode settings) throws Exception {
-        if (settings == null) return;
+        patchOfficeProfileAndSettings(supabaseUrl, apiKey, officeId, null, null, null, settings);
+    }
+
+    /**
+     * Actualiza atómicamente políticas (settings JSONB) y perfil de oficina (company_name, support_phone, city)
+     * en public.offices para que cualquier cambio en Desktop se refleje de inmediato en Mobile/Web.
+     */
+    public void patchOfficeProfileAndSettings(
+            String supabaseUrl,
+            String apiKey,
+            String officeId,
+            String companyName,
+            String supportPhone,
+            String city,
+            ObjectNode settings
+    ) throws Exception {
+        if (settings == null && companyName == null && supportPhone == null && city == null) return;
         validateConnection(supabaseUrl, apiKey);
         String encoded = URLEncoder.encode(officeId.trim(), StandardCharsets.UTF_8);
         String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/offices?id=eq." + encoded;
 
         ObjectNode body = objectMapper.createObjectNode();
-        body.set("settings", settings);
+        if (settings != null) {
+            body.set("settings", settings);
+        }
+        if (companyName != null && !companyName.isBlank()) {
+            body.put("company_name", companyName.trim());
+        }
+        if (supportPhone != null) {
+            body.put("support_phone", supportPhone.trim());
+        }
+        if (city != null) {
+            body.put("city", city.trim());
+        }
         body.put("updated_at", java.time.Instant.now().toString());
 
         HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
@@ -223,6 +250,38 @@ public class SupabaseRegistryClient {
         HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() >= 400) {
             throw new IllegalStateException("Error actualizando configuración de oficina (" + resp.statusCode() + "): " + resp.body());
+        }
+    }
+
+    /**
+     * Consulta ultrarrápida (~40 bytes) del cursor monotónico `sync_version` de la oficina
+     * vía RPC `get_office_sync_version`. Permite detectar cambios remotos en ~4 segundos sin descargar tablas.
+     */
+    public java.util.OptionalLong fetchOfficeSyncVersion(String supabaseUrl, String apiKey) {
+        try {
+            if (supabaseUrl == null || supabaseUrl.isBlank() || apiKey == null || apiKey.isBlank()) {
+                return java.util.OptionalLong.empty();
+            }
+            if (activeSessionToken == null || activeSessionToken.isBlank()) {
+                return java.util.OptionalLong.empty();
+            }
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/get_office_sync_version";
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .timeout(Duration.ofSeconds(6))
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) {
+                return java.util.OptionalLong.empty();
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            if (!root.path("ok").asBoolean(false)) {
+                return java.util.OptionalLong.empty();
+            }
+            long ver = root.path("sync_version").asLong(0L);
+            return ver > 0L ? java.util.OptionalLong.of(ver) : java.util.OptionalLong.empty();
+        } catch (Exception ignored) {
+            return java.util.OptionalLong.empty();
         }
     }
 

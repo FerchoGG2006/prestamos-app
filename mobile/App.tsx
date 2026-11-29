@@ -118,6 +118,7 @@ import {
   NonPaymentVisit,
   User,
   LoanFrequency,
+  OfficeCompanyConfig,
 } from './src/core/domain/types';
 import { COLORS, TYPOGRAPHY, FONT_FAMILY } from './src/presentation/theme/colors';
 import { getLocalTodayStr, calculateDelinquencyMetrics } from './src/core/domain/calculator';
@@ -528,6 +529,9 @@ function MainApp({
   }>({ visible: false, customer: null, loan: null });
   const [detailCustomer, setDetailCustomer] = useState<Customer | null>(null);
   const [nonPaymentVisits, setNonPaymentVisits] = useState<NonPaymentVisit[]>([]);
+  const [officeConfig, setOfficeConfig] = useState<OfficeCompanyConfig>(() =>
+    localStore.getOfficeConfig()
+  );
 
   // Escenario C: Auto-actualizador in-app para paquetes .APK
   const [apkUpdateInfo, setApkUpdateInfo] = useState<AppVersionInfo | null>(null);
@@ -622,6 +626,10 @@ function MainApp({
   const [lockError, setLockError] = useState('');
 
   useEffect(() => {
+    cloudSyncEngine.setActiveUserRole(currentUser ? userRole : 'COBRADOR');
+  }, [currentUser, userRole]);
+
+  useEffect(() => {
     if (!currentUser) return;
 
     let inactivityTimer: any;
@@ -644,6 +652,7 @@ function MainApp({
     const handleAppState = (state: AppStateStatus) => {
       if (state === 'background' || state === 'inactive') {
         backgroundTimestamp = Date.now();
+        cloudSyncEngine.setForegroundActive(false);
       } else if (state === 'active') {
         if (backgroundTimestamp) {
           const elapsed = Date.now() - backgroundTimestamp;
@@ -653,10 +662,11 @@ function MainApp({
           backgroundTimestamp = null;
         }
         resetTimer();
+        cloudSyncEngine.setForegroundActive(true);
         // Verificación silenciosa en segundo plano (OTA + APK + nube) al regresar a la aplicación
         performAppUpdatesCheck(true);
         cloudSyncEngine.refreshSessionSilently().catch(() => {});
-        cloudSyncEngine.syncNowIfAutoEnabled().catch(() => {});
+        cloudSyncEngine.pollSyncCursor().catch(() => {});
       }
     };
 
@@ -801,6 +811,7 @@ function MainApp({
     setPromises([...localStore.getPromises()]);
     setCashMovements([...localStore.getCashMovements()]);
     setNonPaymentVisits([...localStore.getNonPaymentVisits()]);
+    setOfficeConfig({ ...localStore.getOfficeConfig() });
   };
 
   useEffect(() => {
@@ -892,7 +903,11 @@ function MainApp({
       setSelectedRouteId('ALL');
     }
     syncFromStore();
-    if (localStore.getCustomers().length === 0) {
+    const canOpenInitialLoan =
+      user.role === 'ADMIN' ||
+      user.role === 'SUPER_ADMIN' ||
+      localStore.getOfficeConfig().allowRouteNewLoans !== false;
+    if (localStore.getCustomers().length === 0 && canOpenInitialLoan) {
       setNewLoanModalVisible(true);
     }
     if (remember) {
@@ -1035,6 +1050,10 @@ function MainApp({
     }
   };
 
+  const isAdminUser = userRole === 'ADMIN';
+  const canCreateLoans = isAdminUser || officeConfig.allowRouteNewLoans !== false;
+  const canRecordExpenses = isAdminUser || officeConfig.allowCollectorExpenses !== false;
+
   // Props compartidas por el Dashboard (botón central) y la Hoja de Ruta
   const collectionsViewProps = {
     customers: routeScopedCustomers,
@@ -1044,16 +1063,17 @@ function MainApp({
     payments: routeScopedPayments,
     metrics: routeMetrics,
     todayStr,
-    isAdminMode: userRole === 'ADMIN',
+    isAdminMode: isAdminUser,
     currentUserId: currentUser?.id,
+    officeConfig,
     nonPaymentVisits,
     onSelectCustomerToPay: (customer: Customer, loan: Loan) =>
       setPaymentModalData({ visible: true, customer, loan }),
     onViewCustomerDetail: (customer: Customer) => setDetailCustomer(customer),
-    onOpenNewLoan: () => setNewLoanModalVisible(true),
-    onOpenExpense: () => setExpenseModalVisible(true),
-    onOpenRecaudo: userRole === 'ADMIN' ? () => openRecaudoModal('RETIRO') : undefined,
-    onOpenSettlement: userRole === 'ADMIN' ? () => setSettlementModalVisible(true) : undefined,
+    onOpenNewLoan: canCreateLoans ? () => setNewLoanModalVisible(true) : undefined,
+    onOpenExpense: canRecordExpenses ? () => setExpenseModalVisible(true) : undefined,
+    onOpenRecaudo: isAdminUser ? () => openRecaudoModal('RETIRO') : undefined,
+    onOpenSettlement: isAdminUser ? () => setSettlementModalVisible(true) : undefined,
     onOpenDailyReport: () => setCollectorCuadreModalVisible(true),
     onNonPaymentCustomer: (customer: Customer, loan: Loan) =>
       setNonPaymentModalData({ visible: true, customer, loan }),
@@ -1062,12 +1082,14 @@ function MainApp({
     onRenewCustomer: (customer: Customer, loan: Loan) =>
       setRenewalModalData({ visible: true, customer, loan }),
     activeRouteLabel,
-    onOpenRouteSelector: userRole === 'ADMIN' ? () => setRouteSelectorVisible(true) : undefined,
+    onOpenRouteSelector: isAdminUser ? () => setRouteSelectorVisible(true) : undefined,
     onOpenCapitalConfig: () => openOfficeConfig('CAPITAL'),
-    onDeleteCustomer: userRole === 'ADMIN' ? handleDeleteCustomer : undefined,
+    onDeleteCustomer: isAdminUser ? handleDeleteCustomer : undefined,
     onEditCustomer: handleOpenEditCustomer,
-    onNewLoanForCustomer: handleOpenNewLoanForCustomer,
-    onFixedDateLoan: (c: Customer) => handleOpenNewLoanForCustomer(c, 'FIXED_DATE'),
+    onNewLoanForCustomer: canCreateLoans ? handleOpenNewLoanForCustomer : undefined,
+    onFixedDateLoan: canCreateLoans
+      ? (c: Customer) => handleOpenNewLoanForCustomer(c, 'FIXED_DATE')
+      : undefined,
     onViewHistory: (c: Customer) => {
       setDetailCustomer(null);
       setHistoryInitialDoc(c.documentNumber);
@@ -1277,7 +1299,7 @@ function MainApp({
             }}
             onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
             onEditCustomer={handleOpenEditCustomer}
-            onNewLoan={handleOpenNewLoanForCustomer}
+            onNewLoan={canCreateLoans ? handleOpenNewLoanForCustomer : undefined}
           />
         ) : collectorTab === 'HISTORIAL' ? (
           <CreditHistoryView
@@ -1289,6 +1311,13 @@ function MainApp({
             initialDocumentNumber={historyInitialDoc}
             onBack={() => setCollectorTab('HOME')}
             onOpenNewLoan={(c) => {
+              if (!canCreateLoans) {
+                Alert.alert(
+                  'Acción restringida',
+                  'La oficina desactivó la creación de préstamos desde ruta para cobradores.'
+                );
+                return;
+              }
               setPreselectedLoanCustomerId(c.id);
               setNewLoanModalVisible(true);
             }}
@@ -2059,22 +2088,24 @@ function MainApp({
                   <ChevronDown size={16} color={COLORS.textMuted} style={{ transform: [{ rotate: '-90deg' }] }} />
                 </TouchableOpacity>
 
-                <TouchableOpacity
-                  style={styles.operationMenuItem}
-                  onPress={() => {
-                    setOperationsMenuVisible(false);
-                    setTimeout(() => {
-                      setExpenseModalVisible(true);
-                    }, Platform.OS === 'ios' ? 250 : 50);
-                  }}
-                >
-                  <View style={styles.operationMenuIcon}><Fuel size={18} color="#EA580C" /></View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.operationMenuTitle}>Registrar Gasto de Ruta</Text>
-                    <Text style={styles.operationMenuSubtitle}>Gasolina u otros gastos menores autorizados</Text>
-                  </View>
-                  <ChevronDown size={16} color={COLORS.textMuted} style={{ transform: [{ rotate: '-90deg' }] }} />
-                </TouchableOpacity>
+                {canRecordExpenses && (
+                  <TouchableOpacity
+                    style={styles.operationMenuItem}
+                    onPress={() => {
+                      setOperationsMenuVisible(false);
+                      setTimeout(() => {
+                        setExpenseModalVisible(true);
+                      }, Platform.OS === 'ios' ? 250 : 50);
+                    }}
+                  >
+                    <View style={styles.operationMenuIcon}><Fuel size={18} color="#EA580C" /></View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.operationMenuTitle}>Registrar Gasto de Ruta</Text>
+                      <Text style={styles.operationMenuSubtitle}>Gasolina u otros gastos menores autorizados</Text>
+                    </View>
+                    <ChevronDown size={16} color={COLORS.textMuted} style={{ transform: [{ rotate: '-90deg' }] }} />
+                  </TouchableOpacity>
+                )}
 
                 <TouchableOpacity
                   style={styles.operationMenuItem}
@@ -2217,20 +2248,28 @@ function MainApp({
         }
         onViewDetail={(c) => setDetailCustomer(c)}
         onEditCustomer={handleOpenEditCustomer}
-        onNewLoan={(c) => {
-          setPreselectedLoanCustomerId(c.id);
-          setNewLoanInitialFrequency('DAILY');
-          setNewLoanInitialFixedDate('');
-          setNewLoanModalVisible(true);
-        }}
-        onFixedDateLoan={(c) => {
-          setPreselectedLoanCustomerId(c.id);
-          setNewLoanInitialFrequency('FIXED_DATE');
-          const defaultFixed = new Date();
-          defaultFixed.setDate(defaultFixed.getDate() + 20);
-          setNewLoanInitialFixedDate(getLocalTodayStr(defaultFixed));
-          setNewLoanModalVisible(true);
-        }}
+        onNewLoan={
+          canCreateLoans
+            ? (c) => {
+                setPreselectedLoanCustomerId(c.id);
+                setNewLoanInitialFrequency('DAILY');
+                setNewLoanInitialFixedDate('');
+                setNewLoanModalVisible(true);
+              }
+            : undefined
+        }
+        onFixedDateLoan={
+          canCreateLoans
+            ? (c) => {
+                setPreselectedLoanCustomerId(c.id);
+                setNewLoanInitialFrequency('FIXED_DATE');
+                const defaultFixed = new Date();
+                defaultFixed.setDate(defaultFixed.getDate() + 20);
+                setNewLoanInitialFixedDate(getLocalTodayStr(defaultFixed));
+                setNewLoanModalVisible(true);
+              }
+            : undefined
+        }
         onViewHistory={(c) => {
           setHistoryInitialDoc(c.documentNumber);
           setCollectorTab('HISTORIAL');
@@ -2279,6 +2318,7 @@ function MainApp({
         todayStr={todayStr}
         routeId={effectiveRouteFilter}
         collectorId={currentUser?.id}
+        callerRole={userRole}
         onClose={() => setExpenseModalVisible(false)}
         onSuccess={syncFromStore}
       />

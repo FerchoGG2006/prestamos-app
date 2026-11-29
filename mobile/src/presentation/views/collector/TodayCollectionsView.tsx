@@ -21,6 +21,7 @@ import {
   DailyRouteMetrics,
   NonPaymentVisit,
   Payment,
+  OfficeCompanyConfig,
 } from '../../../core/domain/types';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCOP, getFrequencyLabel, getInitials } from '../../../core/config/business-rules';
@@ -85,7 +86,7 @@ interface TodayCollectionsViewProps {
   nonPaymentVisits?: NonPaymentVisit[];
   onSelectCustomerToPay: (customer: Customer, loan: Loan) => void;
   onViewCustomerDetail: (customer: Customer) => void;
-  onOpenNewLoan: () => void;
+  onOpenNewLoan?: () => void;
   onOpenExpense?: () => void;
   onOpenRecaudo?: () => void;
   onOpenSettlement?: () => void;
@@ -95,6 +96,7 @@ interface TodayCollectionsViewProps {
   onRenewCustomer?: (customer: Customer, loan: Loan) => void;
   isAdminMode?: boolean;
   currentUserId?: string;
+  officeConfig?: OfficeCompanyConfig;
   viewMode?: 'DASHBOARD' | 'ROUTE';
   onNavigateToRoute?: () => void;
   activeRouteLabel?: string;
@@ -154,6 +156,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   onRenewCustomer,
   isAdminMode = false,
   currentUserId,
+  officeConfig: officeConfigProp,
   viewMode = 'ROUTE',
   onNavigateToRoute,
   activeRouteLabel,
@@ -239,7 +242,10 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   const [frequencyFilter, setFrequencyFilter] = useState<'ALL' | 'DAILY' | 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY'>('ALL');
   const [optionsCustomer, setOptionsCustomer] = useState<Customer | null>(null);
   const [collapsedCompleted, setCollapsedCompleted] = useState<boolean>(false);
-  const officeConfig = localStore.getOfficeConfig();
+  const officeConfig = officeConfigProp || localStore.getOfficeConfig();
+  const canCreateLoans = isAdminMode || officeConfig.allowRouteNewLoans !== false;
+  const canRecordExpenses = isAdminMode || officeConfig.allowCollectorExpenses !== false;
+  const canReorderRoute = isAdminMode || officeConfig.allowRouteReorder === true;
 
   useEffect(() => {
     safeStorage.getItem(privacyStorageKey).then((val) => {
@@ -264,7 +270,20 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   const [isEditingRoute, setIsEditingRoute] = useState(false);
   const [editingCustomers, setEditingCustomers] = useState<Customer[]>([]);
 
+  useEffect(() => {
+    if (isEditingRoute && !canReorderRoute) {
+      setIsEditingRoute(false);
+    }
+  }, [isEditingRoute, canReorderRoute]);
+
   const handleStartEditRoute = () => {
+    if (!canReorderRoute) {
+      Alert.alert(
+        'Acción restringida',
+        'La oficina desactivó el reordenamiento de clientes en ruta para cobradores.'
+      );
+      return;
+    }
     const sorted = [...customers].sort((a, b) => {
       const orderA = a.orderIndex ?? 9999;
       const orderB = b.orderIndex ?? 9999;
@@ -1165,7 +1184,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
               </Text>
             </TouchableOpacity>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              {onOpenExpense && officeConfig.allowCollectorExpenses !== false && (
+              {onOpenExpense && canRecordExpenses && (
                 <TouchableOpacity
                   style={styles.heroExpensePill}
                   activeOpacity={0.7}
@@ -1327,7 +1346,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
             </TouchableOpacity>
           )}
 
-          {onOpenExpense && (
+          {onOpenExpense && canRecordExpenses && (
             <TouchableOpacity
               style={[styles.adminSmallBtn, { backgroundColor: '#FFF7ED', borderColor: '#FED7AA' }]}
               activeOpacity={0.75}
@@ -1357,13 +1376,15 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity
-            style={[styles.adminSmallBtn, { backgroundColor: '#FAF5FF', borderColor: '#E9D5FF' }]}
-            activeOpacity={0.75}
-            onPress={onOpenNewLoan}
-          >
-            <Text style={styles.adminSmallBtnText}>Nuevo Crédito</Text>
-          </TouchableOpacity>
+          {canCreateLoans && onOpenNewLoan && (
+            <TouchableOpacity
+              style={[styles.adminSmallBtn, { backgroundColor: '#FAF5FF', borderColor: '#E9D5FF' }]}
+              activeOpacity={0.75}
+              onPress={onOpenNewLoan}
+            >
+              <Text style={styles.adminSmallBtnText}>Nuevo Crédito</Text>
+            </TouchableOpacity>
+          )}
         </ScrollView>
       </View>
 
@@ -1652,37 +1673,41 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
           </Text>
 
           <View style={styles.routeHeaderActionsRow}>
-            <TouchableOpacity
-              style={styles.btnNuevoCreditoHeader}
-              activeOpacity={0.75}
-              onPress={onOpenNewLoan}
-            >
-              <FilePlus2 size={13} color="#D97706" style={{ marginRight: 4 }} />
-              <Text style={styles.btnNuevoCreditoHeaderText}>
-                + Crédito
-              </Text>
-            </TouchableOpacity>
+            {canCreateLoans && onOpenNewLoan && (
+              <TouchableOpacity
+                style={styles.btnNuevoCreditoHeader}
+                activeOpacity={0.75}
+                onPress={onOpenNewLoan}
+              >
+                <FilePlus2 size={13} color="#D97706" style={{ marginRight: 4 }} />
+                <Text style={styles.btnNuevoCreditoHeaderText}>
+                  + Crédito
+                </Text>
+              </TouchableOpacity>
+            )}
 
-            <TouchableOpacity
-              style={[
-                styles.btnOrdenarHeader,
-                isEditingRoute && styles.btnOrdenarHeaderActive,
-              ]}
-              activeOpacity={0.7}
-              onPress={isEditingRoute ? handleSaveRoute : handleStartEditRoute}
-            >
-              {isEditingRoute ? (
-                <>
-                  <CheckCircle size={13} color="#FFFFFF" style={{ marginRight: 4 }} />
-                  <Text style={styles.btnOrdenarHeaderTextActive}>Guardar</Text>
-                </>
-              ) : (
-                <>
-                  <ListOrdered size={13} color={COLORS.primary} style={{ marginRight: 4 }} />
-                  <Text style={styles.btnOrdenarHeaderText}>Ordenar</Text>
-                </>
-              )}
-            </TouchableOpacity>
+            {(canReorderRoute || isEditingRoute) && (
+              <TouchableOpacity
+                style={[
+                  styles.btnOrdenarHeader,
+                  isEditingRoute && styles.btnOrdenarHeaderActive,
+                ]}
+                activeOpacity={0.7}
+                onPress={isEditingRoute ? handleSaveRoute : handleStartEditRoute}
+              >
+                {isEditingRoute ? (
+                  <>
+                    <CheckCircle size={13} color="#FFFFFF" style={{ marginRight: 4 }} />
+                    <Text style={styles.btnOrdenarHeaderTextActive}>Guardar</Text>
+                  </>
+                ) : (
+                  <>
+                    <ListOrdered size={13} color={COLORS.primary} style={{ marginRight: 4 }} />
+                    <Text style={styles.btnOrdenarHeaderText}>Ordenar</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -2210,8 +2235,16 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         onClose={() => setOptionsCustomer(null)}
         onViewDetail={(c) => onViewCustomerDetail(c)}
         onEditCustomer={(c) => (onEditCustomer ? onEditCustomer(c) : onViewCustomerDetail(c))}
-        onNewLoan={(c) => (onNewLoanForCustomer ? onNewLoanForCustomer(c) : onOpenNewLoan())}
-        onFixedDateLoan={(c) => (onFixedDateLoan ? onFixedDateLoan(c) : onOpenNewLoan())}
+        onNewLoan={
+          canCreateLoans
+            ? (c) => (onNewLoanForCustomer ? onNewLoanForCustomer(c) : onOpenNewLoan?.())
+            : undefined
+        }
+        onFixedDateLoan={
+          canCreateLoans
+            ? (c) => (onFixedDateLoan ? onFixedDateLoan(c) : onOpenNewLoan?.())
+            : undefined
+        }
         onViewHistory={(c) => (onViewHistory ? onViewHistory(c) : onViewCustomerDetail(c))}
         onPromiseLoan={(c, l) => onPromiseCustomer && onPromiseCustomer(c, l)}
         onNonPayment={(c, l) => onNonPaymentCustomer && onNonPaymentCustomer(c, l)}

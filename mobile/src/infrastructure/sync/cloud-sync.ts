@@ -50,15 +50,44 @@ class CloudSyncEngine {
   private isSyncing = false;
   private isAutoSyncInitialized = false;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private cursorTimer: ReturnType<typeof setInterval> | null = null;
   private startupSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimePushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingRealtimeSync = false;
+  private hasLocalDirtyChanges = false;
+  private lastKnownSyncVersion = 0;
+  private isForegroundActive = true;
+  private activeUserRole: string = 'ADMIN';
   private lastSessionRefreshAt = 0;
   private lastSyncStatus: CloudSyncState = 'IDLE';
   private lastSyncMessage = 'Sincronización automática lista';
   private outboxCount = 0;
   private sessionInvalidDetected = false;
   private listeners: Set<() => void> = new Set();
+
+  public setActiveUserRole(role?: string | null): void {
+    const normalized = String(role || 'COBRADOR').trim().toUpperCase();
+    this.activeUserRole = normalized || 'COBRADOR';
+  }
+
+  public setForegroundActive(active: boolean): void {
+    const wasInactive = !this.isForegroundActive;
+    this.isForegroundActive = active;
+    if (active && wasInactive) {
+      this.pollSyncCursor().catch(() => {});
+    }
+  }
+
+  public getLastKnownSyncVersion(): number {
+    return this.lastKnownSyncVersion;
+  }
+
+  public resetSyncCursorForTests(): void {
+    this.lastKnownSyncVersion = 0;
+    this.hasLocalDirtyChanges = false;
+    this.isForegroundActive = true;
+    this.activeUserRole = 'ADMIN';
+  }
 
   public subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -76,10 +105,10 @@ class CloudSyncEngine {
   }
 
   /**
-   * Programa una escritura silenciosa en tiempo real (debounced ~800ms) tras cualquier
-   * operación local (cliente, crédito, abono, renovación, gasto o ajuste).
+   * Programa una escritura silenciosa en tiempo real (debounced ~500ms) tras cualquier
+   * operación local (cliente, crédito, abono, renovación, gasto o ajuste de políticas).
    */
-  public scheduleRealtimeSync(delayMs: number = 800): void {
+  public scheduleRealtimeSync(delayMs: number = 500): void {
     const cfg = localStore.getOfficeConfig();
     if (cfg.autoCloudSyncEnabled === false) return;
     if (this.realtimePushTimer) {
@@ -93,6 +122,96 @@ class CloudSyncEngine {
       }
       this.syncNowIfAutoEnabled().catch(() => {});
     }, Math.max(50, delayMs));
+  }
+
+  /**
+   * Descarga y fusiona cambios remotos SIN ejecutar upserts locales (evita ping-pong de sync_version).
+   */
+  public async pullOnlyFromCloud(officeId: string): Promise<boolean> {
+    if (this.isSyncing || !supabaseSyncService.isConnected() || !officeId) return false;
+    const cfg = localStore.getOfficeConfig();
+    if (!cfg.cloudSessionToken?.trim()) return false;
+
+    this.isSyncing = true;
+    try {
+      supabaseSyncService.setSessionToken(cfg.cloudSessionToken.trim());
+      const remoteSnapshot = await supabaseSyncService.pullFullPortfolio(officeId);
+      if (!remoteSnapshot) return false;
+
+      await localStore.mergeCloudPortfolio(remoteSnapshot);
+      const remoteVer = Number(remoteSnapshot.office?.sync_version) || 0;
+      if (remoteVer > this.lastKnownSyncVersion) {
+        this.lastKnownSyncVersion = remoteVer;
+      }
+
+      const nowIso = new Date().toISOString();
+      this.lastSyncStatus = 'SUCCESS';
+      this.lastSyncMessage = `Sincronizado (${new Date().toLocaleTimeString('es-CO', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })})`;
+      await localStore.updateOfficeConfig({ lastSyncedAt: nowIso }, { markPoliciesDirty: false });
+      this.emitStatusChange();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.isSyncing = false;
+      if (this.pendingRealtimeSync) {
+        this.pendingRealtimeSync = false;
+        this.scheduleRealtimeSync(300);
+      }
+    }
+  }
+
+  /**
+   * Consulta ultrarrápida (~40 bytes) del cursor `sync_version` cada 4 segundos en primer plano.
+   * Si otro dispositivo (Desktop o móvil) guardó un cambio, descarga al instante sin hacer push redundante.
+   */
+  public async pollSyncCursor(): Promise<boolean> {
+    if (!this.isForegroundActive || this.isSyncing || !supabaseSyncService.isConnected()) {
+      return false;
+    }
+    let cfg = localStore.getOfficeConfig();
+    if (cfg.autoCloudSyncEnabled === false) return false;
+    const officeId = (cfg.officeId || '').trim();
+    const token = (cfg.cloudSessionToken || '').trim();
+    if (!officeId || !token) return false;
+
+    supabaseSyncService.setSessionToken(token);
+    let verRes = await supabaseSyncService.getOfficeSyncVersion();
+    if (!verRes.ok && verRes.sessionInvalid) {
+      const recovered = await this.tryRecoverCloudSessionFromRememberedCredentials();
+      if (recovered) {
+        cfg = localStore.getOfficeConfig();
+        if (cfg.cloudSessionToken?.trim()) {
+          supabaseSyncService.setSessionToken(cfg.cloudSessionToken.trim());
+          verRes = await supabaseSyncService.getOfficeSyncVersion();
+        }
+      }
+    }
+    if (!verRes.ok || verRes.syncVersion <= 0) {
+      return false;
+    }
+
+    if (verRes.syncVersion <= this.lastKnownSyncVersion) {
+      return false;
+    }
+
+    const needsPush =
+      this.hasLocalDirtyChanges ||
+      localStore.isSettingsLocalDirty() ||
+      localStore.getPendingDeletedCustomerIds().length > 0;
+
+    if (needsPush) {
+      return this.syncNowIfAutoEnabled();
+    }
+
+    const pulled = await this.pullOnlyFromCloud(officeId);
+    if (pulled) {
+      this.lastKnownSyncVersion = Math.max(this.lastKnownSyncVersion, verRes.syncVersion);
+    }
+    return pulled;
   }
 
   /**
@@ -150,10 +269,11 @@ class CloudSyncEngine {
     // Renovar silenciosamente la sesión bancaria deslizante de 365 días al iniciar
     this.refreshSessionSilently(true).catch(() => {});
 
-    // Escuchar SOLO mutaciones locales reales para encolar en el Outbox y sincronizar en ~800ms
+    // Escuchar SOLO mutaciones locales reales para encolar en el Outbox y sincronizar en ~500ms
     localStore.subscribeLocalMutations(() => {
+      this.hasLocalDirtyChanges = true;
       this.enqueueCurrentSnapshotIfNeeded().catch(() => {});
-      this.scheduleRealtimeSync(800);
+      this.scheduleRealtimeSync(500);
     });
 
     // En Web/PWA: sincronizar inmediatamente cuando el teléfono recupera señal de Internet / Wi-Fi
@@ -161,6 +281,11 @@ class CloudSyncEngine {
       window.addEventListener('online', () => {
         this.refreshSessionSilently().catch(() => {});
         this.syncNowIfAutoEnabled().catch(() => {});
+      });
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        this.setForegroundActive(!document.hidden);
       });
     }
 
@@ -172,11 +297,24 @@ class CloudSyncEngine {
       }, 1200);
     }
 
-    // Sincronización periódica ligera cada 45 segundos para incorporar cambios de otros dispositivos
+    // Vigilante ultrarrápido del cursor `sync_version` cada 4 segundos en primer plano (~40 bytes)
+    if (!this.cursorTimer) {
+      this.cursorTimer = setInterval(() => {
+        this.pollSyncCursor().catch(() => {});
+      }, 4000);
+      if (typeof (this.cursorTimer as any)?.unref === 'function') {
+        (this.cursorTimer as any).unref();
+      }
+    }
+
+    // Sincronización periódica de respaldo cada 45 segundos
     if (!this.syncTimer) {
       this.syncTimer = setInterval(() => {
         this.syncNowIfAutoEnabled().catch(() => {});
       }, 45000);
+      if (typeof (this.syncTimer as any)?.unref === 'function') {
+        (this.syncTimer as any).unref();
+      }
     }
   }
 
@@ -273,15 +411,18 @@ class CloudSyncEngine {
       };
     }
 
-    await localStore.updateOfficeConfig({
-      officeId: res.officeId,
-      activationCode: res.activationCode || cfg.activationCode || '',
-      companyName: cfg.companyName || res.companyName || 'Mi Oficina',
-      licenseStatus: res.licenseStatus || 'ACTIVE',
-      licensePlan: res.licensePlan || cfg.licensePlan || 'LIFETIME',
-      licenseExpiresAt: res.licenseExpiresAt ?? cfg.licenseExpiresAt ?? null,
-      cloudSessionToken: res.sessionToken,
-    });
+    await localStore.updateOfficeConfig(
+      {
+        officeId: res.officeId,
+        activationCode: res.activationCode || cfg.activationCode || '',
+        companyName: cfg.companyName || res.companyName || 'Mi Oficina',
+        licenseStatus: res.licenseStatus || 'ACTIVE',
+        licensePlan: res.licensePlan || cfg.licensePlan || 'LIFETIME',
+        licenseExpiresAt: res.licenseExpiresAt ?? cfg.licenseExpiresAt ?? null,
+        cloudSessionToken: res.sessionToken,
+      },
+      { markPoliciesDirty: false }
+    );
 
     // Auto-sanear IDs globales heredados (ej. usr-adm-1 / usr-col-1 / route-norte) en oficinas distintas a FBV
     // remapeando en cascada clientes, créditos, pagos, caja y rutas sin perder ningún dato local.
@@ -351,8 +492,7 @@ class CloudSyncEngine {
   public async syncNowIfAutoEnabled(): Promise<boolean> {
     const cfg = localStore.getOfficeConfig();
     if (cfg.autoCloudSyncEnabled === false) return false;
-    const serverUrl = (cfg.officeServerUrl || 'http://192.168.1.10:8765').trim();
-    return this.syncBidirectional(serverUrl);
+    return this.syncBidirectional();
   }
 
   /**
@@ -582,24 +722,19 @@ class CloudSyncEngine {
     this.emitStatusChange();
 
     let cfg = localStore.getOfficeConfig();
-    const targetUrl = (customServerUrl || cfg.officeServerUrl || 'http://192.168.1.10:8765').trim();
+    const targetUrl = (
+      customServerUrl !== undefined
+        ? customServerUrl
+        : cfg.officeServerUrl && cfg.officeServerUrl !== 'http://192.168.1.10:8765'
+          ? cfg.officeServerUrl
+          : ''
+    ).trim();
     const todayStr = getLocalTodayStr();
     let anySyncSuccessful = false;
     let cloudAuthNeeded = false;
     let cloudErrorMessage = '';
 
-    // 1. Sincronización con Servidor LAN Desktop (192.168.1.10:8765) si está disponible
-    if (targetUrl) {
-      try {
-        await localStore.pushSyncToOfficeServer(targetUrl, todayStr);
-        await localStore.pullRouteFromOfficeServer(targetUrl);
-        anySyncSuccessful = true;
-      } catch {
-        // Normal cuando el cobrador/administrador está fuera de la Wi-Fi local de oficina
-      }
-    }
-
-    // 2. Sincronización Multi-Tenant con Nube (Supabase) con token de sesión RLS estricto
+    // 1. Sincronización Multi-Tenant con Nube (Supabase) PRIMERO para velocidad instantánea (<1s)
     if (supabaseSyncService.isConnected()) {
       try {
         // Si falta token o falta officeId (ej. sesión heredada pre-RLS), intentar recuperación silenciosa sin borrar datos
@@ -653,10 +788,22 @@ class CloudSyncEngine {
             this.refreshSessionSilently().catch(() => {});
             // Procesar borrados pendientes de clientes ANTES de push/pull para impedir resurrección
             await this.flushPendingDeletedCustomers();
-            await supabaseSyncService.upsertOffice(immutableOfficeId, cfg, {
-              promises: localStore.getPromises(),
-              nonPaymentVisits: localStore.getNonPaymentVisits(),
-            });
+            const isPolicyAdmin = ['ADMIN', 'SUPER_ADMIN', 'SUPERVISOR'].includes(
+              this.activeUserRole
+            );
+            const includePolicies = isPolicyAdmin && localStore.isSettingsLocalDirty();
+            const officeUpserted = await supabaseSyncService.upsertOffice(
+              immutableOfficeId,
+              cfg,
+              {
+                promises: localStore.getPromises(),
+                nonPaymentVisits: localStore.getNonPaymentVisits(),
+              },
+              { includePolicies }
+            );
+            if (includePolicies && officeUpserted) {
+              await localStore.clearSettingsLocalDirty(cfg.settingsUpdatedAt);
+            }
             // Nunca re-subir rutas fantasma vacías ni resucitar rutas ya eliminadas en el servidor
             const allLocalUsers = localStore.getUsers();
             const allLocalRoutes = localStore.getRoutes();
@@ -721,7 +868,12 @@ class CloudSyncEngine {
                 const remoteSnapshot = await supabaseSyncService.pullFullPortfolio(immutableOfficeId);
                 if (remoteSnapshot) {
                   await localStore.mergeCloudPortfolio(remoteSnapshot);
+                  const pulledVersion = Number(remoteSnapshot.office?.sync_version) || 0;
+                  if (pulledVersion > 0) {
+                    this.lastKnownSyncVersion = Math.max(this.lastKnownSyncVersion, pulledVersion);
+                  }
                 }
+                this.hasLocalDirtyChanges = false;
                 anySyncSuccessful = true;
               }
             }
@@ -730,6 +882,18 @@ class CloudSyncEngine {
       } catch (cloudErr: any) {
         console.warn('[CloudSyncEngine] Cloud sync error:', cloudErr);
         cloudErrorMessage = cloudErr?.message || 'Error temporal al sincronizar con la nube.';
+      }
+    }
+
+    // 2. Respaldo opcional con Servidor LAN Desktop solo si la nube no completó y existe URL LAN explícita
+    if (!anySyncSuccessful && targetUrl) {
+      try {
+        await localStore.pushSyncToOfficeServer(targetUrl, todayStr);
+        await localStore.pullRouteFromOfficeServer(targetUrl);
+        anySyncSuccessful = true;
+        cloudErrorMessage = '';
+      } catch {
+        // Normal cuando el cobrador/administrador está fuera de la Wi-Fi local de oficina
       }
     }
 

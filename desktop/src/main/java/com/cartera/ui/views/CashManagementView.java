@@ -72,6 +72,11 @@ public class CashManagementView extends VBox {
     private final ObservableList<CashMovementEntity> movementsList = FXCollections.observableArrayList();
     private final TableView<CashMovementEntity> table = new TableView<>();
     private Map<String, String> routeNameCache = new LinkedHashMap<>();
+    private Runnable onDataChanged;
+
+    public void setOnDataChanged(Runnable onDataChanged) {
+        this.onDataChanged = onDataChanged;
+    }
 
     public CashManagementView(CashMovementRepository cashMovementRepository,
                               CashMovementUseCase cashMovementUseCase,
@@ -503,6 +508,9 @@ public class CashManagementView extends VBox {
             try {
                 executor.accept(movementId);
                 refresh();
+                if (onDataChanged != null) {
+                    onDataChanged.run();
+                }
                 dialog.close();
             } catch (Exception ex) {
                 String msg = ex.getMessage();

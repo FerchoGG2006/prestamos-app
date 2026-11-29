@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { localStore } from '../../infrastructure/storage/local-store';
+import { UserRole } from '../../core/domain/types';
 import { formatCOP } from '../../core/config/business-rules';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { Fuel, X } from 'lucide-react-native';
@@ -22,6 +23,7 @@ interface ExpenseModalProps {
   todayStr: string;
   routeId?: string;
   collectorId?: string;
+  callerRole?: UserRole;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -31,6 +33,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   todayStr,
   routeId,
   collectorId,
+  callerRole,
   onClose,
   onSuccess,
 }) => {
@@ -88,6 +91,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
         todayStr,
         routeId,
         collectorId,
+        callerRole,
       });
 
       Alert.alert(

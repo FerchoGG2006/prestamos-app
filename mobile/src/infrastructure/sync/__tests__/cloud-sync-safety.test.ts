@@ -971,6 +971,202 @@ export const cloudSyncSafetyTests = (async () => {
           false,
           'Lápida remota deletedCustomerIds debe eliminar el cliente también en otros dispositivos'
         );
+
+        // 10. Regresión Spec 018 (Sincronización bidireccional en tiempo real de políticas + cursor sync_version):
+        const origGetSyncVersion = supabaseSyncService.getOfficeSyncVersion.bind(supabaseSyncService);
+        const origUpsertOfficeSpec18 = supabaseSyncService.upsertOffice;
+        const origPushSpec18 = supabaseSyncService.pushFullPortfolio;
+        const origPullSpec18 = supabaseSyncService.pullFullPortfolio;
+        try {
+          cloudSyncEngine.resetSyncCursorForTests();
+          let upsertIncludePoliciesSeen: boolean | undefined;
+          let upsertCount = 0;
+          let pushCount = 0;
+          let pullCount = 0;
+
+          supabaseSyncService.upsertOffice = async (_id, _cfg, _followUp, options) => {
+            upsertCount += 1;
+            upsertIncludePoliciesSeen = options?.includePolicies;
+            return true;
+          };
+          supabaseSyncService.pushFullPortfolio = async () => {
+            pushCount += 1;
+            return { ok: true };
+          };
+          supabaseSyncService.pullFullPortfolio = async () => {
+            pullCount += 1;
+            return {
+              office: {
+                id: 'off-c995615df9',
+                company_name: 'Inversiones La Plancha Central',
+                city: 'Valledupar',
+                support_phone: '3009998877',
+                sync_version: 42,
+                updated_at: '2026-11-28T23:55:00.000Z',
+                settings: {
+                  allowRouteNewLoans: false,
+                  allowCollectorExpenses: false,
+                  allowRouteReorder: true,
+                  allowPartialPayments: false,
+                  maxNewLoanLimit: 250000,
+                  defaultInterestRate: 0.18,
+                  defaultInstallmentsCount: 24,
+                  defaultFrequency: 'WEEKLY',
+                  paperworkFeeEnabled: false,
+                  paperworkRate: 3000,
+                  excludeSundays: false,
+                  graceDays: 2,
+                  receiptFooterMessage: 'Gracias por su pago puntual',
+                  settingsUpdatedAt: '2026-11-28T23:55:00.000Z',
+                },
+              },
+              users: localStore.getUsers(),
+              routes: localStore.getRoutes(),
+              customers: localStore.getCustomers(),
+              loans: localStore.getLoans(),
+              installments: localStore.getInstallments(),
+              payments: localStore.getPayments(),
+              renewals: localStore.getRenewals(),
+              settlements: localStore.getSettlements(),
+              cashMovements: localStore.getCashMovements(),
+              deletedCustomerIds: [],
+            };
+          };
+          supabaseSyncService.getOfficeSyncVersion = async () => ({
+            ok: true,
+            syncVersion: 42,
+            updatedAt: '2026-11-28T23:55:00.000Z',
+          });
+
+          // a) pollSyncCursor sin cambios locales hace PULL-ONLY (0 upserts / 0 pushes -> cero ping-pong)
+          await localStore.clearSettingsLocalDirty();
+          const pulledFromCursor = await cloudSyncEngine.pollSyncCursor();
+          assert.equal(pulledFromCursor, true, 'pollSyncCursor debe descargar cuando sync_version avanza');
+          assert.equal(pullCount, 1, 'Debe hacer exactamente 1 pullFullPortfolio');
+          assert.equal(upsertCount, 0, 'Pull-only desde cursor JAMÁS debe disparar upsertOffice (cero ping-pong)');
+          assert.equal(pushCount, 0, 'Pull-only desde cursor JAMÁS debe disparar pushFullPortfolio');
+          assert.equal(cloudSyncEngine.getLastKnownSyncVersion(), 42);
+
+          // b) Todas las políticas y datos de oficina de Desktop se fusionaron en el móvil
+          const syncedCfg = localStore.getOfficeConfig();
+          assert.equal(syncedCfg.companyName, 'Inversiones La Plancha Central');
+          assert.equal(syncedCfg.supportPhone, '3009998877');
+          assert.equal(syncedCfg.allowRouteNewLoans, false);
+          assert.equal(syncedCfg.allowCollectorExpenses, false);
+          assert.equal(syncedCfg.allowRouteReorder, true);
+          assert.equal(syncedCfg.allowPartialPayments, false);
+          assert.equal(syncedCfg.maxNewLoanLimit, 250000);
+          assert.equal(syncedCfg.defaultInterestRate, 0.18);
+          assert.equal(syncedCfg.defaultInstallmentsCount, 24);
+          assert.equal(syncedCfg.defaultFrequency, 'WEEKLY');
+          assert.equal(syncedCfg.graceDays, 2);
+          assert.equal(syncedCfg.receiptFooterMessage, 'Gracias por su pago puntual');
+
+          // c) Segundo poll con mismo sync_version (42) NO vuelve a descargar nada
+          const secondPoll = await cloudSyncEngine.pollSyncCursor();
+          assert.equal(secondPoll, false, 'Mismo sync_version no debe descargar de nuevo');
+          assert.equal(pullCount, 1, 'pullCount debe mantenerse en 1');
+
+          // d) Aplicación estricta en tiempo real para COBRADOR (préstamos bloqueados, gastos bloqueados, tope validado)
+          const policyCustomer = await localStore.createCustomer({
+            fullName: 'Cliente Prueba Políticas',
+            documentNumber: '88776655',
+            phone: '3001119999',
+            address: 'Calle 5',
+            neighborhood: 'Centro',
+            routeId: localStore.getRoutes()[0]?.id || 'rt-c995615d-01',
+            todayStr: '2026-11-28',
+          });
+          let collectorLoanBlocked = false;
+          try {
+            await localStore.createLoan({
+              customerId: policyCustomer.id,
+              principal: 100000,
+              todayStr: '2026-11-28',
+              callerRole: 'COBRADOR',
+            });
+          } catch {
+            collectorLoanBlocked = true;
+          }
+          assert.equal(
+            collectorLoanBlocked,
+            true,
+            'Cobrador debe quedar bloqueado para crear préstamos cuando allowRouteNewLoans=false'
+          );
+
+          let collectorExpenseBlocked = false;
+          try {
+            await localStore.recordRouteExpense({
+              amount: 15000,
+              category: 'GASOLINA',
+              description: 'Moto',
+              todayStr: '2026-11-28',
+              callerRole: 'COBRADOR',
+            });
+          } catch {
+            collectorExpenseBlocked = true;
+          }
+          assert.equal(
+            collectorExpenseBlocked,
+            true,
+            'Cobrador debe quedar bloqueado para gastos cuando allowCollectorExpenses=false'
+          );
+
+          // Habilitar préstamos en ruta con tope $250.000: cobrador con $300.000 bloqueado, ADMIN permitido
+          await localStore.updateOfficeConfig({ allowRouteNewLoans: true, maxNewLoanLimit: 250000 });
+          assert.equal(
+            localStore.isSettingsLocalDirty(),
+            true,
+            'Modificar políticas debe activar settingsLocalDirty'
+          );
+          let collectorOverLimitBlocked = false;
+          try {
+            await localStore.createLoan({
+              customerId: policyCustomer.id,
+              principal: 300000,
+              todayStr: '2026-11-28',
+              callerRole: 'COBRADOR',
+            });
+          } catch {
+            collectorOverLimitBlocked = true;
+          }
+          assert.equal(
+            collectorOverLimitBlocked,
+            true,
+            'Cobrador debe quedar bloqueado si supera maxNewLoanLimit'
+          );
+
+          // e) Dispositivo de COBRADOR JAMÁS sube políticas (includePolicies=false), ADMIN sí (includePolicies=true)
+          cloudSyncEngine.setActiveUserRole('COBRADOR');
+          upsertIncludePoliciesSeen = undefined;
+          await cloudSyncEngine.syncBidirectional('');
+          assert.equal(
+            upsertIncludePoliciesSeen,
+            false,
+            'Un dispositivo con rol COBRADOR jamás debe sobrescribir políticas de la oficina'
+          );
+
+          // Re-marcar cambio local desde rol ADMIN -> debe subir con includePolicies=true y limpiar bandera dirty
+          await localStore.updateOfficeConfig({ allowCollectorExpenses: true });
+          cloudSyncEngine.setActiveUserRole('ADMIN');
+          upsertIncludePoliciesSeen = undefined;
+          await cloudSyncEngine.syncBidirectional('');
+          assert.equal(
+            upsertIncludePoliciesSeen,
+            true,
+            'Un ADMIN que edita políticas en móvil debe subirlas con includePolicies=true'
+          );
+          assert.equal(
+            localStore.isSettingsLocalDirty(),
+            false,
+            'Tras subir políticas con éxito, settingsLocalDirty debe limpiarse'
+          );
+        } finally {
+          supabaseSyncService.getOfficeSyncVersion = origGetSyncVersion;
+          supabaseSyncService.upsertOffice = origUpsertOfficeSpec18;
+          supabaseSyncService.pushFullPortfolio = origPushSpec18;
+          supabaseSyncService.pullFullPortfolio = origPullSpec18;
+        }
       } finally {
         supabaseSyncService.deleteCustomerCompletely = origDeleteCust;
       }
@@ -980,7 +1176,7 @@ export const cloudSyncSafetyTests = (async () => {
       supabaseSyncService.deleteEmptyRoute = origDeleteRoute;
     }
 
-    console.log('PASS cloud-sync-safety.test.ts (46/46 assertions)');
+    console.log('PASS cloud-sync-safety.test.ts (68/68 assertions)');
   } finally {
     restoreMocks();
   }

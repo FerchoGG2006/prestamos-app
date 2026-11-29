@@ -201,6 +201,7 @@ public final class CarteraApplication extends Application {
                     dashboardView.refresh();
                     if (loansView != null) loansView.refresh();
                     if (customersView != null) customersView.refresh();
+                    triggerImmediateCloudPush();
                 }
         );
         todayCollectionsView.setSupplementalRepositories(paymentRepository, paymentAllocationRepository, routeRepository, userRepository);
@@ -244,6 +245,7 @@ public final class CarteraApplication extends Application {
                     todayCollectionsView.refreshData();
                     if (customersView != null) customersView.refresh();
                     refreshNotificationsBadge();
+                    triggerImmediateCloudPush();
                 }
         );
         loansView.setAttachmentService(attachmentService);
@@ -276,6 +278,7 @@ public final class CarteraApplication extends Application {
             if (dashboardView != null) dashboardView.refresh();
             if (todayCollectionsView != null) todayCollectionsView.refreshData();
             refreshNotificationsBadge();
+            triggerImmediateCloudPush();
         });
         var creditHistoryService = context.getBean(com.cartera.history.application.CreditHistoryService.class);
         creditHistoryView = new CreditHistoryView(creditHistoryService, stage);
@@ -286,9 +289,12 @@ public final class CarteraApplication extends Application {
 
         var cashMovementUseCase = context.getBean(com.cartera.settlement.application.CashMovementUseCase.class);
         cashManagementView = new CashManagementView(cashMovementRepository, cashMovementUseCase, routeRepository, stage);
+        cashManagementView.setOnDataChanged(this::triggerImmediateCloudPush);
 
         settlementManagementView = new SettlementManagementView(settlementUseCase, dailySettlementRepository, userRepository, routeRepository, stage);
+        settlementManagementView.setOnDataChanged(this::triggerImmediateCloudPush);
         treasurySettlementView = new SettlementManagementView(settlementUseCase, dailySettlementRepository, userRepository, routeRepository, stage);
+        treasurySettlementView.setOnDataChanged(this::triggerImmediateCloudPush);
         treasuryManagementView = new TreasuryManagementView(cashManagementView, treasurySettlementView);
 
         reportsView = new ReportsView(loanRepository, installmentRepository, paymentRepository, customerRepository, auditLogRepository, excelReportExporter, stage);
@@ -300,7 +306,11 @@ public final class CarteraApplication extends Application {
         configurationView.setRecoveryService(context.getBean(com.cartera.infrastructure.backup.OfficeRecoveryService.class));
         var licensingService = context.getBean(com.cartera.infrastructure.licensing.OfficeLicensingService.class);
         configurationView.setOfficeLicensingService(licensingService);
-        configurationView.setOnRoutesChanged(this::reloadGlobalRoutes);
+        configurationView.setOnRoutesChanged(() -> {
+            reloadGlobalRoutes();
+            triggerImmediateCloudPush();
+        });
+        configurationView.setOnSettingsChanged(this::triggerImmediateCloudPush);
 
         mainContainer = new BorderPane();
         mainContainer.setStyle("-fx-background-color: #F6F4EE;");
@@ -389,6 +399,14 @@ public final class CarteraApplication extends Application {
         t.start();
     }
 
+    private void triggerImmediateCloudPush() {
+        if (desktopCloudSyncService == null) return;
+        desktopCloudSyncService.requestImmediateSync(() -> Platform.runLater(() -> {
+            reloadGlobalRoutes();
+            refreshActiveViews(true);
+        }));
+    }
+
     private void startSilentBackgroundSync() {
         stopSilentBackgroundSync();
         if (desktopCloudSyncService == null) return;
@@ -399,15 +417,15 @@ public final class CarteraApplication extends Application {
         });
         silentSyncExecutor.scheduleWithFixedDelay(() -> {
             try {
-                boolean updated = desktopCloudSyncService.syncSilentlyInBackground();
+                boolean updated = desktopCloudSyncService.checkRemoteCursorAndSyncIfChanged();
                 Platform.runLater(() -> {
                     if (updated) {
                         reloadGlobalRoutes();
-                        refreshActiveViews();
+                        refreshActiveViews(true);
                     }
                 });
             } catch (Exception ignored) {}
-        }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
+        }, 3, 4, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     private void stopSilentBackgroundSync() {
@@ -450,6 +468,7 @@ public final class CarteraApplication extends Application {
         new Customer360Dialog(primaryStage, customerId, customer360Services, () -> {
             refreshActiveViews();
             refreshNotificationsBadge();
+            triggerImmediateCloudPush();
         }).showAndWait();
     }
 
@@ -822,6 +841,10 @@ public final class CarteraApplication extends Application {
     }
 
     private void refreshActiveViews() {
+        refreshActiveViews(false);
+    }
+
+    private void refreshActiveViews(boolean fromRemoteSync) {
         Node current = mainContainer != null ? mainContainer.getCenter() : null;
         if (current == dashboardView && dashboardView != null) safeRun(dashboardView::refresh);
         else if (current == todayCollectionsView && todayCollectionsView != null) safeRun(todayCollectionsView::refreshData);
@@ -830,7 +853,9 @@ public final class CarteraApplication extends Application {
         else if (current == settlementManagementView && settlementManagementView != null) safeRun(settlementManagementView::refresh);
         else if (current == treasuryManagementView && treasuryManagementView != null) safeRun(treasuryManagementView::refresh);
         else if (current == reportsView && reportsView != null) safeRun(reportsView::refresh);
-        else if (current == configurationView && configurationView != null) safeRun(configurationView::refreshUsers);
+        else if (current == configurationView && configurationView != null) {
+            safeRun(fromRemoteSync ? configurationView::refreshFromRemoteSync : configurationView::refreshUsers);
+        }
         else if (current == creditHistoryView && creditHistoryView != null) safeRun(creditHistoryView::refresh);
         refreshNotificationsBadge();
     }
@@ -966,6 +991,9 @@ public final class CarteraApplication extends Application {
     @Override
     public void stop() {
         stopSilentBackgroundSync();
+        if (desktopCloudSyncService != null) {
+            try { desktopCloudSyncService.shutdownImmediateSync(); } catch (Exception ignored) {}
+        }
         if (lanSyncServerService != null) {
             try { lanSyncServerService.stopServer(); } catch (Exception ignored) {}
         }

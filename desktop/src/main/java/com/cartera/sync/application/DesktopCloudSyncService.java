@@ -58,6 +58,7 @@ public class DesktopCloudSyncService {
 
     private static final ZoneId BOGOTA_ZONE = ZoneId.of("America/Bogota");
     public static final String KEY_SETTINGS_LOCAL_DIRTY = "sync.settings_local_dirty";
+    public static final String KEY_SETTINGS_UPDATED_AT = "sync.settings_updated_at";
     public static final String KEY_CUSTOMER_ORDER_DIRTY = "sync.customer_order_dirty";
 
     private final AuthService authService;
@@ -87,6 +88,14 @@ public class DesktopCloudSyncService {
     private final AtomicReference<SyncStatus> lastSyncStatus = new AtomicReference<>(SyncStatus.initial());
     private final AtomicReference<String> lastSyncedDigest = new AtomicReference<>(null);
     private volatile long lastSessionRefreshMillis = 0L;
+    private volatile long lastKnownSyncVersion = 0L;
+    private final java.util.concurrent.ScheduledExecutorService immediatePushExecutor =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "kredia-immediate-sync");
+                t.setDaemon(true);
+                return t;
+            });
+    private volatile java.util.concurrent.ScheduledFuture<?> pendingImmediatePush;
 
     public DesktopCloudSyncService(
             AuthService authService,
@@ -252,6 +261,8 @@ public class DesktopCloudSyncService {
             try {
                 hydrateOfficeFromCloud(url, key, office, switchingOffice, matchedUser, rawPassword);
                 lastSyncedDigest.set(computeLocalChangeDigest());
+                registryClient.fetchOfficeSyncVersion(url, key)
+                        .ifPresent(v -> lastKnownSyncVersion = Math.max(lastKnownSyncVersion, v));
                 lastSyncStatus.set(new SyncStatus(true, LocalDateTime.now(), "Sincronizado con la nube", false));
             } catch (Exception hydrateEx) {
                 LOG.error("Autenticación en nube exitosa para '{}' ({}), pero la hidratación inicial falló: {}",
@@ -279,6 +290,92 @@ public class DesktopCloudSyncService {
         return authService.authenticate(username, rawPassword)
                 .map(AuthResult::success)
                 .orElseGet(() -> AuthResult.failure("Usuario o contraseña incorrectos."));
+    }
+
+    public long getLastKnownSyncVersion() {
+        return lastKnownSyncVersion;
+    }
+
+    /**
+     * Solicita una sincronización inmediata con debounce de 400ms tras cualquier escritura en Desktop
+     * (políticas, clientes, préstamos, cobros, caja, liquidación o rutas), reflejando cambios en Mobile/Web en ~1-3s.
+     */
+    public void requestImmediateSync(Runnable onRemoteChanges) {
+        if (licensingService.isRecoveryReadOnlyMode() || licensingService.getLinkedOfficeId().isEmpty()) {
+            return;
+        }
+        synchronized (this) {
+            if (pendingImmediatePush != null && !pendingImmediatePush.isDone()) {
+                pendingImmediatePush.cancel(false);
+            }
+            pendingImmediatePush = immediatePushExecutor.schedule(() -> {
+                try {
+                    boolean remoteUpdated = syncSilentlyInBackground();
+                    if (remoteUpdated && onRemoteChanges != null) {
+                        onRemoteChanges.run();
+                    }
+                } catch (Exception ex) {
+                    LOG.debug("Sincronización inmediata pospuesta: {}", ex.getMessage());
+                }
+            }, 400, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+    }
+
+    public void shutdownImmediateSync() {
+        synchronized (this) {
+            if (pendingImmediatePush != null) {
+                pendingImmediatePush.cancel(false);
+                pendingImmediatePush = null;
+            }
+        }
+        immediatePushExecutor.shutdownNow();
+    }
+
+    /**
+     * Vigilante ultrarrápido del cursor `sync_version` (~40 bytes cada 4 segundos).
+     * Solo descarga tablas completas cuando el servidor avanza `sync_version` o hay cambios locales pendientes.
+     */
+    public boolean checkRemoteCursorAndSyncIfChanged() {
+        if (licensingService.isRecoveryReadOnlyMode()) {
+            return false;
+        }
+        Optional<String> optOfficeId = licensingService.getLinkedOfficeId();
+        if (optOfficeId.isEmpty()) return false;
+        String url = licensingService.getSupabaseUrl();
+        String key = licensingService.getSupabaseKey();
+        if (url.isBlank() || key.isBlank()) return false;
+        if (syncing.get()) return false;
+
+        if (registryClient.getActiveSessionToken().isBlank()) {
+            String savedToken = licensingService.getSavedCloudSessionToken();
+            if (savedToken.isBlank()) {
+                return false;
+            }
+            registryClient.setActiveSessionToken(savedToken);
+        }
+
+        String prevDigest = lastSyncedDigest.get();
+        boolean localDirty = prevDigest == null
+                || !computeLocalChangeDigest().equals(prevDigest)
+                || isSettingFlagTrue(KEY_SETTINGS_LOCAL_DIRTY)
+                || isSettingFlagTrue(KEY_CUSTOMER_ORDER_DIRTY);
+        if (localDirty) {
+            return syncSilentlyInBackground();
+        }
+
+        java.util.OptionalLong optVer = registryClient.fetchOfficeSyncVersion(url, key);
+        if (optVer.isEmpty()) {
+            return lastKnownSyncVersion == 0L && syncSilentlyInBackground();
+        }
+        long remoteVer = optVer.getAsLong();
+        if (lastKnownSyncVersion > 0L && remoteVer <= lastKnownSyncVersion) {
+            return false;
+        }
+        boolean updated = syncSilentlyInBackground();
+        if (lastSyncStatus.get().synced()) {
+            lastKnownSyncVersion = Math.max(lastKnownSyncVersion, remoteVer);
+        }
+        return updated;
     }
 
     /**
@@ -343,6 +440,8 @@ public class DesktopCloudSyncService {
                 LOG.debug("Sincronización silenciosa en solo-lectura: sin cambios locales pendientes de subir.");
             }
 
+            registryClient.fetchOfficeSyncVersion(url, key)
+                    .ifPresent(v -> lastKnownSyncVersion = Math.max(lastKnownSyncVersion, v));
             lastSyncedDigest.set(computeLocalChangeDigest());
             lastSyncStatus.set(new SyncStatus(true, LocalDateTime.now(), "Sincronizado con la nube", false));
             return !beforeDigest.equals(afterDigest);
@@ -453,11 +552,14 @@ public class DesktopCloudSyncService {
             if (k.startsWith(SettlementUseCase.KEY_OPENING_BASE_PREFIX)
                     || k.startsWith(SettlementUseCase.KEY_OPENING_BASE_META_PREFIX)
                     || List.of(
+                            "company_name", "company_phone", "company_city",
                             "paperwork_enabled", "paperwork_fee", "default_interest_percent",
-                            "default_installments_count", "exclude_sundays",
+                            "default_installments_count", "default_frequency",
+                            "exclude_sundays", "grace_days", "receipt_footer_message",
                             "route_allow_new_loans", "route_allow_expenses",
                             "route_allow_reorder", "route_allow_partial_payments",
-                            "max_new_loan_amount", KEY_SETTINGS_LOCAL_DIRTY, KEY_CUSTOMER_ORDER_DIRTY
+                            "max_new_loan_amount", KEY_SETTINGS_LOCAL_DIRTY,
+                            KEY_SETTINGS_UPDATED_AT, KEY_CUSTOMER_ORDER_DIRTY
                     ).contains(k)) {
                 h += Objects.hash(k, s.getSettingValue());
             }
@@ -1356,16 +1458,26 @@ public class DesktopCloudSyncService {
             saveSetting(OfficeLicensingService.KEY_LICENSE_STATUS, office.licenseStatus(), now);
             saveSetting(OfficeLicensingService.KEY_LICENSE_PLAN, office.licensePlan(), now);
             saveSetting(OfficeLicensingService.KEY_LICENSE_EXPIRES_AT, office.licenseExpiresAt() == null ? "" : office.licenseExpiresAt(), now);
-            saveSetting("company_name", office.companyName(), now);
-            saveSetting("office.company_name", office.companyName(), now);
-            if (office.city() != null && !office.city().isBlank()) {
-                saveSetting("company_city", office.city(), now);
+
+            boolean preserveLocalPolicies = false;
+            if (!resetLocalOperationalData && isSettingFlagTrue(KEY_SETTINGS_LOCAL_DIRTY)) {
+                String localTs = settingRepository.findById(KEY_SETTINGS_UPDATED_AT)
+                        .map(SystemSettingEntity::getSettingValue).orElse("");
+                String remoteTs = officeSettingsOpt.map(n -> n.path("settingsUpdatedAt").asText("")).orElse("");
+                // Preservar cambios locales pendientes si son más recientes (o si remoto no trae timestamp)
+                preserveLocalPolicies = remoteTs.isBlank() || localTs.isBlank() || compareIsoTimestamps(localTs, remoteTs) >= 0;
             }
-            if (office.supportPhone() != null && !office.supportPhone().isBlank()) {
-                saveSetting("company_phone", office.supportPhone(), now);
+            if (!preserveLocalPolicies) {
+                saveSetting("company_name", office.companyName(), now);
+                saveSetting("office.company_name", office.companyName(), now);
+                if (office.city() != null && !office.city().isBlank()) {
+                    saveSetting("company_city", office.city(), now);
+                }
+                if (office.supportPhone() != null && !office.supportPhone().isBlank()) {
+                    saveSetting("company_phone", office.supportPhone(), now);
+                }
             }
             if (officeSettingsOpt.isPresent()) {
-                boolean preserveLocalPolicies = !resetLocalOperationalData && isSettingFlagTrue(KEY_SETTINGS_LOCAL_DIRTY);
                 mergeRemoteOfficeSettingsIntoLocal(officeSettingsOpt.get(), preserveLocalPolicies, validCustomerIds, validLoanIds, now);
             }
             saveSetting("office_setup_completed", "true", now);
@@ -1817,11 +1929,29 @@ public class DesktopCloudSyncService {
         // 9. Publicar hechos financieros inmutables (append-only, idempotente)
         registryClient.upsertRowsBatch(url, key, "financial_events", eventRows, true);
 
-        // 10. Sincronizar políticas, base diaria por ruta/fecha y promesas hacia offices.settings (preservando llaves remotas)
-        if (isSettingFlagTrue(KEY_SETTINGS_LOCAL_DIRTY) || hasSettingsDivergenceToPush(pullCtx.remoteSettingsNode())) {
+        // 10. Sincronizar políticas, perfil de empresa, base diaria por ruta/fecha y promesas hacia public.offices
+        boolean localSettingsDirty = isSettingFlagTrue(KEY_SETTINGS_LOCAL_DIRTY);
+        if (localSettingsDirty || hasSettingsDivergenceToPush(pullCtx.remoteSettingsNode())) {
             try {
                 ObjectNode mergedSettings = buildMergedOfficeSettings(pullCtx.remoteSettingsNode());
-                registryClient.patchOfficeSettings(url, key, officeId, mergedSettings);
+                if (localSettingsDirty) {
+                    String updatedAtIso = settingRepository.findById(KEY_SETTINGS_UPDATED_AT)
+                            .map(SystemSettingEntity::getSettingValue)
+                            .filter(v -> v != null && !v.isBlank())
+                            .orElse(Instant.now().toString());
+                    mergedSettings.put("settingsUpdatedAt", updatedAtIso);
+                    String companyName = settingRepository.findById("company_name")
+                            .map(SystemSettingEntity::getSettingValue).orElse(null);
+                    String companyPhone = settingRepository.findById("company_phone")
+                            .map(SystemSettingEntity::getSettingValue).orElse(null);
+                    String companyCity = settingRepository.findById("company_city")
+                            .map(SystemSettingEntity::getSettingValue).orElse(null);
+                    registryClient.patchOfficeProfileAndSettings(
+                            url, key, officeId, companyName, companyPhone, companyCity, mergedSettings
+                    );
+                } else {
+                    registryClient.patchOfficeSettings(url, key, officeId, mergedSettings);
+                }
                 clearSettingKey(KEY_SETTINGS_LOCAL_DIRTY);
             } catch (Exception settingsEx) {
                 LOG.warn("No se pudo sincronizar offices.settings: {}", settingsEx.getMessage());
@@ -1859,8 +1989,20 @@ public class DesktopCloudSyncService {
             if (s.has("defaultInstallmentsCount") && s.path("defaultInstallmentsCount").isNumber()) {
                 saveSetting("default_installments_count", String.valueOf(s.path("defaultInstallmentsCount").asInt(30)), now);
             }
+            if (s.has("defaultFrequency") && s.path("defaultFrequency").isTextual()) {
+                String freq = s.path("defaultFrequency").asText("").trim().toUpperCase(Locale.ROOT);
+                if (!freq.isBlank()) {
+                    saveSetting("default_frequency", freq, now);
+                }
+            }
             if (s.has("excludeSundays") && s.path("excludeSundays").isBoolean()) {
                 saveSetting("exclude_sundays", String.valueOf(s.path("excludeSundays").asBoolean()), now);
+            }
+            if (s.has("graceDays") && s.path("graceDays").isNumber()) {
+                saveSetting("grace_days", String.valueOf(Math.max(0, s.path("graceDays").asInt(0))), now);
+            }
+            if (s.has("receiptFooterMessage") && s.path("receiptFooterMessage").isTextual()) {
+                saveSetting("receipt_footer_message", s.path("receiptFooterMessage").asText(""), now);
             }
             if (s.has("allowRouteNewLoans") && s.path("allowRouteNewLoans").isBoolean()) {
                 saveSetting("route_allow_new_loans", String.valueOf(s.path("allowRouteNewLoans").asBoolean()), now);
@@ -1877,6 +2019,12 @@ public class DesktopCloudSyncService {
             if (s.has("maxNewLoanLimit") && s.path("maxNewLoanLimit").isNumber()) {
                 BigDecimal limit = new BigDecimal(s.path("maxNewLoanLimit").asText("2000000")).setScale(0, RoundingMode.HALF_UP);
                 saveSetting("max_new_loan_amount", limit.toPlainString(), now);
+            }
+            if (s.has("settingsUpdatedAt") && s.path("settingsUpdatedAt").isTextual()) {
+                String remoteUpdated = s.path("settingsUpdatedAt").asText("").trim();
+                if (!remoteUpdated.isBlank()) {
+                    saveSetting(KEY_SETTINGS_UPDATED_AT, remoteUpdated, now);
+                }
             }
         }
 
@@ -2087,8 +2235,22 @@ public class DesktopCloudSyncService {
                 out.put("defaultInstallmentsCount", Integer.parseInt(localSettings.get("default_installments_count").trim()));
             } catch (Exception ignored) {}
         }
+        if (localSettings.containsKey("default_frequency")) {
+            String freq = localSettings.get("default_frequency").trim().toUpperCase(Locale.ROOT);
+            if (!freq.isBlank()) {
+                out.put("defaultFrequency", freq);
+            }
+        }
         if (localSettings.containsKey("exclude_sundays")) {
             out.put("excludeSundays", !"false".equalsIgnoreCase(localSettings.get("exclude_sundays")));
+        }
+        if (localSettings.containsKey("grace_days")) {
+            try {
+                out.put("graceDays", Math.max(0, Integer.parseInt(localSettings.get("grace_days").trim())));
+            } catch (Exception ignored) {}
+        }
+        if (localSettings.containsKey("receipt_footer_message")) {
+            out.put("receiptFooterMessage", localSettings.get("receipt_footer_message"));
         }
         if (localSettings.containsKey("route_allow_new_loans")) {
             out.put("allowRouteNewLoans", !"false".equalsIgnoreCase(localSettings.get("route_allow_new_loans")));

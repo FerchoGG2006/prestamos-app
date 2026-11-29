@@ -642,7 +642,9 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
 
     setIsSaving(true);
     try {
+      const currentCfg = localStore.getOfficeConfig();
       const updatedConfig: OfficeCompanyConfig = {
+        ...currentCfg,
         companyName: companyName.trim(),
         taxId: taxId.trim(),
         city: city.trim(),
@@ -652,7 +654,7 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
         paperworkFeeEnabled,
         defaultInterestRate: (parseFloat(defaultInterestRateStr) || 20) / 100,
         defaultInstallmentsCount: parseInt(defaultInstallmentsCountStr, 10) || 30,
-        defaultFrequency: 'DAILY',
+        defaultFrequency: currentCfg.defaultFrequency || 'DAILY',
         excludeSundays,
         paperworkRate: parseInt(paperworkRateStr.replace(/\D/g, ''), 10) || 5000,
         graceDays: parseInt(graceDaysStr, 10) || 0,
@@ -661,7 +663,7 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
         allowRouteReorder,
         allowPartialPayments,
         maxNewLoanLimit: parseInt(maxNewLoanLimitStr.replace(/\D/g, ''), 10) || 500000,
-        routeInitialCashBase: 0,
+        routeInitialCashBase: currentCfg.routeInitialCashBase ?? 0,
         officeServerUrl: officeServerUrl.trim() || 'http://192.168.1.10:8765',
       };
 
