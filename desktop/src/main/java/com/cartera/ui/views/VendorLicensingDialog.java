@@ -372,7 +372,7 @@ public class VendorLicensingDialog {
         colPlan.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().licensePlan()));
         colPlan.setPrefWidth(90);
 
-        table.getColumns().setAll(colId, colName, colCode, colStatus, colPlan);
+        table.getColumns().setAll(List.of(colId, colName, colCode, colStatus, colPlan));
         table.setItems(offices);
         table.setPrefHeight(220);
 

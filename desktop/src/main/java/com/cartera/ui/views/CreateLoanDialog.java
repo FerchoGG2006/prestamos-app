@@ -5,7 +5,6 @@ import com.cartera.customers.application.CreateCustomerUseCase;
 import com.cartera.customers.application.CreateCustomerWithLoanUseCase;
 import com.cartera.domain.money.Money;
 import com.cartera.infrastructure.persistence.entity.CustomerEntity;
-import com.cartera.infrastructure.persistence.entity.InstallmentEntity;
 import com.cartera.infrastructure.persistence.entity.LoanEntity;
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.entity.SystemSettingEntity;

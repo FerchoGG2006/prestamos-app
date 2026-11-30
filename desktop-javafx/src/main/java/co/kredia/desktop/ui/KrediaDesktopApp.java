@@ -161,7 +161,7 @@ public class KrediaDesktopApp extends Application {
         colNotes.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().notes()));
         colNotes.setPrefWidth(260);
 
-        table.getColumns().addAll(colNum, colOrigin, colPrincipal, colTotal, colPaperwork, colStatus, colNotes);
+        table.getColumns().addAll(java.util.List.of(colNum, colOrigin, colPrincipal, colTotal, colPaperwork, colStatus, colNotes));
         return table;
     }
 

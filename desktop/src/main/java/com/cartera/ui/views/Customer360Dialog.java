@@ -43,7 +43,6 @@ import java.text.NumberFormat;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * Ficha 360° Unificada del Cliente (Paridad Nativa con Móvil):

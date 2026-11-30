@@ -224,7 +224,6 @@ class SettlementOpeningBaseTest {
         LocalDate day2 = LocalDate.of(2026, 12, 11);
         LocalDate day3 = LocalDate.of(2026, 12, 12);
         String day1Str = day1.format(DateTimeFormatter.ISO_LOCAL_DATE);
-        String day2Str = day2.format(DateTimeFormatter.ISO_LOCAL_DATE);
 
         // Limpiar saldo previo de route-norte midiendo delta sobre la base automática existente
         BigDecimal baselineBefore = settlementUseCase.computeAutomaticOpeningRouteBase(collectorId, day1);

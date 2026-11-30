@@ -1,7 +1,6 @@
 package co.kredia.desktop.domain;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 /**
  * Modelos de dominio financiero para Kredia Desktop (JavaFX).

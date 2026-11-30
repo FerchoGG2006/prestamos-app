@@ -27,6 +27,12 @@
 			<attribute name="test" value="true"/>
 		</attributes>
 	</classpathentry>
+	<classpathentry output="bin/launcher" kind="src" path="src/launcher/java">
+		<attributes>
+			<attribute name="gradle_scope" value="launcher"/>
+			<attribute name="gradle_used_by_scope" value="test,launcher"/>
+		</attributes>
+	</classpathentry>
 	<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-21/"/>
 	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.springframework.boot/spring-boot-starter-data-jpa/3.4.13/2a445db6f35f117adc105ad0049908f11cfad897/spring-boot-starter-data-jpa-3.4.13-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.springframework.boot/spring-boot-starter-data-jpa/3.4.13/2a445db6f35f117adc105ad0049908f11cfad897/spring-boot-starter-data-jpa-3.4.13.jar">
 		<attributes>
@@ -54,6 +60,31 @@
 		</attributes>
 	</classpathentry>
 	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.xerial/sqlite-jdbc/3.49.1.0/7c3f0ebcf0b11736cf50c3173beaae0c46f00714/sqlite-jdbc-3.49.1.0-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.xerial/sqlite-jdbc/3.49.1.0/145d3a6819b86f3618728273329392269104c8c7/sqlite-jdbc-3.49.1.0.jar">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="main,test"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.datatype/jackson-datatype-jsr310/2.18.5/3377ff09a1c3616c51c01fcbc1cf8df6a314b37b/jackson-datatype-jsr310-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.datatype/jackson-datatype-jsr310/2.18.5/85daa46cb37ac7cc9cc356c46eb1aa5d373bbe4/jackson-datatype-jsr310-2.18.5.jar">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="main,test"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-annotations/2.18.5/70a1d4e4c682ed0415d963ee0103913cfac3f3cb/jackson-annotations-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-annotations/2.18.5/5dec6f1aac4a982b50144eb6b58d9c10b9fcd053/jackson-annotations-2.18.5.jar">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="main,test"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-core/2.18.5/1d7d4980305c4e776012777c6f5f14e088516437/jackson-core-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-core/2.18.5/c44003f4a41af7185766b1f8a103e0f9bbade11d/jackson-core-2.18.5.jar">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="main,test"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.dataformat/jackson-dataformat-toml/2.18.5/6a2cc7acf64f3be8fbe19306917bbf064ab9b370/jackson-dataformat-toml-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.dataformat/jackson-dataformat-toml/2.18.5/8d519a9635d58f645ec188261882b0f592318880/jackson-dataformat-toml-2.18.5.jar">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="main,test"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-databind/2.18.5/b989afb0bb8cf7c7800db36d1a4e4862647a9f26/jackson-databind-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-databind/2.18.5/ea3f23fc8fc30b9ba877537697c07c723cd29cb/jackson-databind-2.18.5.jar">
 		<attributes>
 			<attribute name="gradle_used_by_scope" value="main,test"/>
 		</attributes>
@@ -149,31 +180,6 @@
 		</attributes>
 	</classpathentry>
 	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.springframework/spring-aspects/6.2.15/4df8566686fa3ae9999a33f9bb854e1092736ae0/spring-aspects-6.2.15-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.springframework/spring-aspects/6.2.15/584133cedf27e8b8694812f4a50395c3c3cc3f0f/spring-aspects-6.2.15.jar">
-		<attributes>
-			<attribute name="gradle_used_by_scope" value="main,test"/>
-		</attributes>
-	</classpathentry>
-	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.datatype/jackson-datatype-jsr310/2.18.5/3377ff09a1c3616c51c01fcbc1cf8df6a314b37b/jackson-datatype-jsr310-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.datatype/jackson-datatype-jsr310/2.18.5/85daa46cb37ac7cc9cc356c46eb1aa5d373bbe4/jackson-datatype-jsr310-2.18.5.jar">
-		<attributes>
-			<attribute name="gradle_used_by_scope" value="main,test"/>
-		</attributes>
-	</classpathentry>
-	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-databind/2.18.5/b989afb0bb8cf7c7800db36d1a4e4862647a9f26/jackson-databind-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-databind/2.18.5/ea3f23fc8fc30b9ba877537697c07c723cd29cb/jackson-databind-2.18.5.jar">
-		<attributes>
-			<attribute name="gradle_used_by_scope" value="main,test"/>
-		</attributes>
-	</classpathentry>
-	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-core/2.18.5/1d7d4980305c4e776012777c6f5f14e088516437/jackson-core-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-core/2.18.5/c44003f4a41af7185766b1f8a103e0f9bbade11d/jackson-core-2.18.5.jar">
-		<attributes>
-			<attribute name="gradle_used_by_scope" value="main,test"/>
-		</attributes>
-	</classpathentry>
-	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-annotations/2.18.5/70a1d4e4c682ed0415d963ee0103913cfac3f3cb/jackson-annotations-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.core/jackson-annotations/2.18.5/5dec6f1aac4a982b50144eb6b58d9c10b9fcd053/jackson-annotations-2.18.5.jar">
-		<attributes>
-			<attribute name="gradle_used_by_scope" value="main,test"/>
-		</attributes>
-	</classpathentry>
-	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.dataformat/jackson-dataformat-toml/2.18.5/6a2cc7acf64f3be8fbe19306917bbf064ab9b370/jackson-dataformat-toml-2.18.5-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/com.fasterxml.jackson.dataformat/jackson-dataformat-toml/2.18.5/8d519a9635d58f645ec188261882b0f592318880/jackson-dataformat-toml-2.18.5.jar">
 		<attributes>
 			<attribute name="gradle_used_by_scope" value="main,test"/>
 		</attributes>
@@ -482,6 +488,18 @@
 	<classpathentry sourcepath="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.objenesis/objenesis/3.3/5fef34eeee6816b0ba2170755a8a9db7744990c3/objenesis-3.3-sources.jar" kind="lib" path="C:/Users/ASUS/.gradle/caches/modules-2/files-2.1/org.objenesis/objenesis/3.3/1049c09f1de4331e8193e579448d0916d75b7631/objenesis-3.3.jar">
 		<attributes>
 			<attribute name="gradle_used_by_scope" value="test"/>
+			<attribute name="test" value="true"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry kind="lib" path="C:/Users/ASUS/prestamos-app-1/desktop/build/classes/java/launcher">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="launcher,test"/>
+			<attribute name="test" value="true"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry kind="lib" path="C:/Users/ASUS/prestamos-app-1/desktop/build/resources/launcher">
+		<attributes>
+			<attribute name="gradle_used_by_scope" value="launcher,test"/>
 			<attribute name="test" value="true"/>
 		</attributes>
 	</classpathentry>
