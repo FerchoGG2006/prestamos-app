@@ -12,6 +12,7 @@
  */
 
 import { localStore } from '../local-store';
+import { addDaysToDate, getLocalTodayStr } from '../../../core/domain/calculator';
 import { Customer, Installment, Loan, Route } from '../../../core/domain/types';
 
 function assertEqual(actual: number, expected: number, label: string): void {
@@ -611,11 +612,222 @@ async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
   assertEqual(mDay4AfterInj.openingRouteBase || 0, 60000, '010 Día 4 Base inicio sube a $60k tras inyección');
 }
 
+async function testCollectorSettlementColdReloadImmutabilityAndCloudReconciliation(): Promise<void> {
+  const calToday = getLocalTodayStr();
+  const calTomorrow = addDaysToDate(calToday, 1);
+  const routeA = 'rt-plancha-regression-a';
+  const routeB = 'rt-plancha-regression-b';
+
+  const { route: rA, customer: custA } = buildBaseOffice(routeA, 7000, false, calToday);
+  const rB: Route = {
+    id: routeB,
+    name: 'Ruta B',
+    code: 'R-02',
+    collectorId: 'col-2',
+    isActive: true,
+    initialCashBase: 50000,
+    targetAdministrative: 0,
+    expectedCustomersCount: 1,
+    createdAt: calToday,
+  };
+  const loanA: Loan = {
+    id: 'loan-reg-a',
+    customerId: custA.id,
+    routeId: routeA,
+    collectorId: 'col-1',
+    loanNumber: '#REG-A',
+    principal: 500000,
+    interestRate: 0.2,
+    interestType: 'FLAT_INITIAL_CAPITAL',
+    interestAmount: 100000,
+    totalAgreed: 600000,
+    installmentCount: 2,
+    installmentAmount: 300000,
+    frequency: 'DAILY',
+    startDate: addDaysToDate(calToday, -1),
+    endDate: calTomorrow,
+    status: 'ACTIVE',
+    notes: 'Migrado de cartulina física (test regresión liquidación)',
+    createdAt: addDaysToDate(calToday, -1),
+    updatedAt: calToday,
+  };
+  const instA: Installment[] = [
+    {
+      id: 'inst-reg-a-1',
+      loanId: loanA.id,
+      installmentNumber: 1,
+      dueDate: calToday,
+      expectedAmount: 300000,
+      paidAmount: 0,
+      pendingAmount: 300000,
+      status: 'PENDIENTE',
+    },
+    {
+      id: 'inst-reg-a-2',
+      loanId: loanA.id,
+      installmentNumber: 2,
+      dueDate: calTomorrow,
+      expectedAmount: 300000,
+      paidAmount: 0,
+      pendingAmount: 300000,
+      status: 'PENDIENTE',
+    },
+  ];
+
+  await localStore.restoreFullBackupJSON(
+    JSON.stringify({
+      officeConfig: {
+        ...localStore.getOfficeConfig(),
+        officeId: 'off-reg-settlement',
+        companyName: 'Oficina Regresión',
+        paperworkFeeEnabled: false,
+        dailyOpeningBaseByRouteDate: {},
+        dailyOpeningBaseMeta: {},
+      },
+      routes: [rA],
+      customers: [custA],
+      loans: [loanA],
+      installments: instA,
+      payments: [],
+      renewals: [],
+      settlements: [],
+      promises: [],
+      cashMovements: [],
+    })
+  );
+  await localStore.renewCollectionDayAfterSettlement(calToday, { routeId: routeA, collectorId: 'col-1' });
+
+  // Cobro $250.000 efectivo + retiro a oficina $30.000 -> efectivo en ruta = $7k + $250k - $30k = $227k
+  await localStore.recordPayment({
+    loanId: loanA.id,
+    amountReceived: 250000,
+    paymentMethod: 'CASH',
+    collectorId: 'col-1',
+    todayStr: calToday,
+  });
+  await localStore.recordRecaudoWithdrawal({
+    amount: 30000,
+    destinationOrReason: 'Entrega a Oficina Central',
+    authorizedBy: 'col-1',
+    routeId: routeA,
+    todayStr: calToday,
+  });
+
+  // 1) Cierre desde vista cobrador (Opción A: sin withdrawToOfficeAmount -> KEEP_IN_ROUTE)
+  const settled = await localStore.closeDailySettlement({
+    cashHandedOver: 227000,
+    routeId: routeA,
+    collectorId: 'col-1',
+  });
+  if (settled.closingDisposition !== 'KEEP_IN_ROUTE' || (settled.withdrawnToOffice || 0) !== 0) {
+    throw new Error('Cierre del cobrador debe preservar Opción A (KEEP_IN_ROUTE, withdrawnToOffice = 0)');
+  }
+  if (localStore.getActiveSession().date !== calTomorrow) {
+    throw new Error(`Tras liquidar ${calToday}, la jornada activa debe ser ${calTomorrow}`);
+  }
+  assertEqual(
+    localStore.getDailyRouteMetrics(calTomorrow, routeA).collectedToday,
+    0,
+    'Cobrado hoy en nueva jornada debe ser $0'
+  );
+  assertEqual(
+    localStore.getDailyRouteMetrics(calTomorrow, routeA).openingRouteBase || 0,
+    227000,
+    'Opción A: Base de inicio del día siguiente conserva los $227.000 en ruta'
+  );
+
+  // 2) Regresión crítica de arranque en frío: llamar getActiveSession() ANTES de initialize()
+  //    NO puede sobrescribir STORAGE_KEYS.SESSION con ses-<HOY>
+  localStore.resetForColdStartTest();
+  const preInitSession = localStore.getActiveSession();
+  if (preInitSession.date !== calToday) {
+    throw new Error('Pre-init fallback debe devolver fecha calendario en memoria sin tocar disco');
+  }
+  await localStore.initialize();
+  if (localStore.getActiveSession().date !== calTomorrow) {
+    throw new Error(
+      `Regresión startup-race: tras recarga/initialize(), la jornada volvió a ${localStore.getActiveSession().date} en vez de mantenerse en ${calTomorrow}`
+    );
+  }
+  if (!localStore.getSettlementForRouteDate(routeA, calToday)) {
+    throw new Error('getSettlementForRouteDate debe encontrar el cierre sellado de hoy tras recargar');
+  }
+
+  // 3) Inmutabilidad e idempotencia: intentar volver a liquidar el mismo día aunque activeSession retroceda
+  Object.assign(localStore.getActiveSession(), { date: calToday, routeId: routeA });
+  let duplicateRejected = false;
+  try {
+    await localStore.closeDailySettlement({
+      cashHandedOver: 227000,
+      routeId: routeA,
+      collectorId: 'col-1',
+    });
+  } catch {
+    duplicateRejected = true;
+  }
+  if (!duplicateRejected) {
+    throw new Error('closeDailySettlement debe rechazar un segundo cierre para la misma ruta y fecha');
+  }
+  assertEqual(localStore.getSettlements().length, 1, 'No se deben duplicar registros en settlements');
+  if (localStore.getActiveSession().date !== calTomorrow) {
+    throw new Error('Tras rechazar duplicado, la sesión debe auto-avanzar nuevamente a mañana');
+  }
+
+  // 4) Reconciliación desde la nube (nuevo dispositivo / mergeCloudPortfolio) + deduplicación + multi-ruta
+  await localStore.applyLinkedOfficeBundle({
+    officeId: 'off-reg-settlement',
+    activationCode: 'REG-01',
+    companyName: 'Oficina Regresión',
+    licenseStatus: 'ACTIVE',
+    users: [],
+    routes: [rA, rB],
+    portfolio: {
+      customers: [custA],
+      loans: [loanA],
+      installments: instA,
+      payments: localStore.getPayments(),
+      renewals: [],
+      settlements: [],
+      cashMovements: localStore.getCashMovements(),
+    },
+    preserveLocalPortfolio: false,
+  });
+  // Simular duplicados viejos + cierre canónico remoto solo para routeA
+  await localStore.mergeCloudPortfolio({
+    users: [],
+    routes: [rA, rB],
+    customers: [custA],
+    loans: [loanA],
+    installments: instA,
+    payments: localStore.getPayments(),
+    renewals: [],
+    settlements: [
+      settled,
+      { ...settled, id: 'set-dup-later', settledAt: '2099-01-01T00:00:00.000Z' },
+    ],
+    cashMovements: localStore.getCashMovements(),
+  });
+  assertEqual(
+    localStore.getSettlements().length,
+    1,
+    'mergeCloudPortfolio debe deduplicar liquidaciones repetidas de la misma ruta y fecha'
+  );
+  await localStore.reconcileSessionForActiveRoute(routeA);
+  if (localStore.getActiveSession().date !== calTomorrow) {
+    throw new Error(`En multi-ruta, routeA ya liquidada debe quedar en ${calTomorrow}`);
+  }
+  await localStore.reconcileSessionForActiveRoute(routeB);
+  if (localStore.getActiveSession().date !== calToday) {
+    throw new Error(`En multi-ruta, routeB NO liquidada debe mantenerse abierta en ${calToday}`);
+  }
+}
+
 export const paperworkAndSettlementTests = (async () => {
   await testCaso1AAnd1C();
   await testCaso1BAnd1C();
   await testCaso1DDisabledAndHistoricalImmutability();
   await testCaso2SettlementOpeningBase();
   await testSpec010AutomaticOpeningBaseAndDispositions();
-  console.log('✅ Test Spec 008 + Spec 010 (Base automática sin papelería + Dejar/Retirar al cierre) superado al 100%');
+  await testCollectorSettlementColdReloadImmutabilityAndCloudReconciliation();
+  console.log('✅ Test Spec 008 + Spec 010 + Regresión Cierre Inmutable/Recarga superado al 100%');
 })();

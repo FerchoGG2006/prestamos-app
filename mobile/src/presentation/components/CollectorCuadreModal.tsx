@@ -24,6 +24,7 @@ import { formatCOP } from '../../core/config/business-rules';
 import {
   calculateDailyCashReconciliation,
   filterSessionDayPayments,
+  getLocalTodayStr,
 } from '../../core/domain/calculator';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { localStore } from '../../infrastructure/storage/local-store';
@@ -105,9 +106,29 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
   const cashDifference = 0;
   const sessionDayPayments = filterSessionDayPayments(payments, todayStr, session);
 
+  const effectiveRouteId =
+    routeId && routeId !== 'ALL'
+      ? routeId
+      : session?.routeId || localStore.getRoutes()[0]?.id || '';
+  const calendarToday = getLocalTodayStr();
+  const hasCurrentDayActivity =
+    totalCollected > 0 || disbursedToday > 0 || expensesToday > 0 || recaudoRetiradoToday > 0;
+  const existingSettledForView =
+    localStore.getSettlementForRouteDate(effectiveRouteId, todayStr) ||
+    (todayStr > calendarToday && !hasCurrentDayActivity
+      ? localStore.getSettlementForRouteDate(effectiveRouteId, calendarToday)
+      : undefined);
+  const displayedSettledRecord = settledRecord || existingSettledForView || null;
+  const sealedDayMetrics = displayedSettledRecord
+    ? localStore.getDailyRouteMetrics(
+        displayedSettledRecord.date,
+        displayedSettledRecord.routeId || effectiveRouteId || undefined
+      )
+    : null;
+
   useEffect(() => {
     if (visible) {
-      setSettledRecord(null);
+      setSettledRecord(existingSettledForView || null);
       setCopied(false);
       const conf = localStore.getOfficeConfig();
       setTargetPhone(conf.supportPhone || '');
@@ -117,7 +138,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
   // Sesión garantizada: si viene nula o no sincronizada, se construye una activa con los datos de contexto
   const activeSession: CollectionSession = session || {
     id: `ses-${todayStr}`,
-    routeId: routeId || localStore.getRoutes()[0]?.id || '',
+    routeId: effectiveRouteId,
     date: todayStr,
     collectorId: collectorId || localStore.getRoutes()[0]?.collectorId || '',
     status: 'OPEN',
@@ -129,17 +150,21 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
     notes: 'Jornada activa de cobro',
   };
 
-  const verificationHash = `CUADRE-${todayStr.replace(/-/g, '')}-${sessionDayPayments.length}P-${Math.round(
-    totalCollected / 1000
+  const verificationHash = `CUADRE-${(displayedSettledRecord?.date || todayStr).replace(/-/g, '')}-${sessionDayPayments.length}P-${Math.round(
+    (displayedSettledRecord ? displayedSettledRecord.actualCollection : totalCollected) / 1000
   )}K`;
 
   const handleCloseCuadre = async () => {
+    if (displayedSettledRecord) {
+      setSettledRecord(displayedSettledRecord);
+      return;
+    }
     setIsSubmitting(true);
     try {
       const settlement = await localStore.closeDailySettlement({
         cashHandedOver,
         differenceJustification: undefined,
-        routeId: activeSession.routeId || routeId,
+        routeId: effectiveRouteId || activeSession.routeId,
         collectorId: activeSession.collectorId || collectorId,
       });
 
@@ -148,7 +173,15 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
       setSettledRecord(settlement);
       onSuccess();
     } catch (error: any) {
-      Alert.alert('Error al cerrar cuadre', error.message || 'No se pudo registrar la liquidación');
+      const alreadySettled =
+        localStore.getSettlementForRouteDate(effectiveRouteId, todayStr) ||
+        localStore.getSettlementForRouteDate(effectiveRouteId, calendarToday);
+      if (alreadySettled) {
+        setSettledRecord(alreadySettled);
+        onSuccess();
+      } else {
+        Alert.alert('Error al cerrar cuadre', error.message || 'No se pudo registrar la liquidación');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -161,6 +194,9 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
     const reportRouteName = localStore.getRouteDisplayName(st?.routeId || activeSession.routeId || routeId);
     const reportDate = st?.date || activeSession.date || todayStr;
     const isSealed = Boolean(st);
+    const dayMetrics = st
+      ? localStore.getDailyRouteMetrics(st.date, st.routeId || effectiveRouteId || undefined)
+      : metrics;
 
     const actualCol = st ? st.actualCollection : totalCollected;
     const cashCol = st ? st.collectedCash : collectedCash;
@@ -168,6 +204,10 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
     const stOpeningBase = st?.openingRouteBase ?? openingRouteBase;
     const salidas = st ? st.salidasCount : metrics?.salidasCount || 0;
     const netDisbursed = st ? st.actualCashDisbursedTotal : disbursedToday;
+    const dayExpenses = st ? dayMetrics.expensesToday || 0 : expensesToday;
+    const dayWithdrawn = st
+      ? Math.max(st.withdrawnToOffice || 0, dayMetrics.recaudoRetiradoToday || 0)
+      : recaudoRetiradoToday;
     const handedOver = st ? st.cashHandedOver : cashHandedOver;
     const diff = st ? st.cashDifference : cashDifference;
     const diffJust = st?.differenceJustification;
@@ -185,15 +225,15 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
       openingRouteBase: stOpeningBase,
       salidasCount: salidas,
       disbursedNet: netDisbursed,
-      expenses: expensesToday,
-      cashToHandOver: netCashExpected,
+      expenses: dayExpenses,
+      cashToHandOver: st ? st.cashHandedOver + (st.cashDifference || 0) : netCashExpected,
       cashHandedOver: handedOver,
       cashDifference: diff,
-      withdrawnToOffice: recaudoRetiradoToday,
-      overdueCustomersCount: metrics.overdueCustomersCount,
-      overdueTotalAmount: metrics.overdueTotalAmount,
-      visitedCount: metrics.visitedCustomersCount,
-      expectedCount: metrics.expectedCustomersCount,
+      withdrawnToOffice: dayWithdrawn,
+      overdueCustomersCount: dayMetrics.overdueCustomersCount,
+      overdueTotalAmount: dayMetrics.overdueTotalAmount,
+      visitedCount: dayMetrics.visitedCustomersCount,
+      expectedCount: dayMetrics.expectedCustomersCount,
       notes: diffJust,
     });
   };
@@ -267,11 +307,11 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>
-                {settledRecord ? 'Comprobante de Cuadre' : 'Mi Cuadre del Día'}
+                {displayedSettledRecord ? 'Comprobante de Cuadre' : 'Mi Cuadre del Día'}
               </Text>
               <Text style={styles.subtitle}>
-                {settledRecord
-                  ? `Jornada ${settledRecord.date} • Folio #${settledRecord.id.toUpperCase()}`
+                {displayedSettledRecord
+                  ? `Jornada ${displayedSettledRecord.date} • Folio #${displayedSettledRecord.id.toUpperCase()}`
                   : `${localStore.getRouteDisplayName(activeSession.routeId)} • Cobro ${activeSession.date}`}
               </Text>
             </View>
@@ -285,7 +325,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {settledRecord ? (
+            {displayedSettledRecord ? (
               /* FASE 2: POST-CIERRE (Comprobante Sellado y Envío Oficial a Oficina) */
               <View style={styles.postCloseContainer}>
                 {/* 1. Sello de Éxito */}
@@ -295,11 +335,11 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                   </View>
                   <Text style={styles.postCloseTitle}>¡Cuadre Cerrado y Sellado!</Text>
                   <Text style={styles.postCloseSubtitle}>
-                    Tu métrica del día {settledRecord.date} fue congelada y registrada con éxito. La ruta se renovó para la siguiente jornada.
+                    Tu métrica del día {displayedSettledRecord.date} fue congelada y registrada con éxito. La ruta quedó renovada para la siguiente jornada.
                   </Text>
                   <View style={styles.folioBadgeRow}>
                     <View style={styles.folioBadge}>
-                      <Text style={styles.folioBadgeText}>FOLIO: #{settledRecord.id.toUpperCase()}</Text>
+                      <Text style={styles.folioBadgeText}>FOLIO: #{displayedSettledRecord.id.toUpperCase()}</Text>
                     </View>
                     <View style={styles.sealedStatusBadge}>
                       <ShieldCheck size={12} color="#15803D" style={{ marginRight: 4 }} />
@@ -318,18 +358,18 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Fecha Liquidada:</Text>
-                    <Text style={styles.receiptValueBold}>{settledRecord.date}</Text>
+                    <Text style={styles.receiptValueBold}>{displayedSettledRecord.date}</Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Cobrador / Ruta:</Text>
                     <Text style={styles.receiptValue}>
-                      {localStore.getCollectorDisplayName(settledRecord.collectorId)} • {localStore.getRouteDisplayName(settledRecord.routeId)}
+                      {localStore.getCollectorDisplayName(displayedSettledRecord.collectorId)} • {localStore.getRouteDisplayName(displayedSettledRecord.routeId)}
                     </Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Hora de Cierre:</Text>
                     <Text style={styles.receiptValue}>
-                      {new Date(settledRecord.settledAt).toLocaleTimeString([], {
+                      {new Date(displayedSettledRecord.settledAt).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
@@ -342,30 +382,30 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Total Cobrado (Pleno):</Text>
                     <Text style={[styles.receiptValueBold, { color: COLORS.success, fontSize: 15 }]}>
-                      {formatCOP(settledRecord.actualCollection)}
+                      {formatCOP(displayedSettledRecord.actualCollection)}
                     </Text>
                   </View>
                   <View style={[styles.receiptRow, { paddingLeft: 8 }]}>
                     <Text style={styles.receiptLabelSub}>• Efectivo:</Text>
-                    <Text style={styles.receiptValueSub}>{formatCOP(settledRecord.collectedCash)}</Text>
+                    <Text style={styles.receiptValueSub}>{formatCOP(displayedSettledRecord.collectedCash)}</Text>
                   </View>
                   <View style={[styles.receiptRow, { paddingLeft: 8 }]}>
                     <Text style={styles.receiptLabelSub}>• Digital (Nequi/Transf):</Text>
-                    <Text style={styles.receiptValueSub}>{formatCOP(settledRecord.collectedTransfers)}</Text>
+                    <Text style={styles.receiptValueSub}>{formatCOP(displayedSettledRecord.collectedTransfers)}</Text>
                   </View>
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(+) Base de Inicio (Ruta):</Text>
                     <Text style={[styles.receiptValueBold, { color: '#1D4ED8' }]}>
-                      {formatCOP(settledRecord.openingRouteBase || 0)}
+                      {formatCOP(displayedSettledRecord.openingRouteBase || 0)}
                     </Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(=) Cobrado Hoy + Base:</Text>
                     <Text style={[styles.receiptValueBold, { color: '#0F172A' }]}>
                       {formatCOP(
-                        settledRecord.collectedPlusBase ??
-                          settledRecord.collectedCash + (settledRecord.openingRouteBase || 0)
+                        displayedSettledRecord.collectedPlusBase ??
+                          displayedSettledRecord.collectedCash + (displayedSettledRecord.openingRouteBase || 0)
                       )}
                     </Text>
                   </View>
@@ -373,14 +413,32 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(-) Gastos Ruta Deducidos:</Text>
                     <Text style={[styles.receiptValueBold, { color: '#ea580c' }]}>
-                      {formatCOP(expensesToday)}
+                      {formatCOP(sealedDayMetrics?.expensesToday ?? 0)}
                     </Text>
                   </View>
 
                   <View style={styles.receiptRow}>
-                    <Text style={styles.receiptLabel}>(=) Efectivo Entregado a Oficina:</Text>
+                    <Text style={styles.receiptLabel}>
+                      {(displayedSettledRecord.withdrawnToOffice || 0) > 0
+                        ? '(=) Efectivo Rendido al Cierre:'
+                        : '(=) Efectivo en Ruta al Cierre:'}
+                    </Text>
                     <Text style={[styles.receiptValueBold, { color: COLORS.primary, fontSize: 15 }]}>
-                      {formatCOP(settledRecord.cashHandedOver)}
+                      {formatCOP(displayedSettledRecord.cashHandedOver)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Destino Base:</Text>
+                    <Text
+                      style={[
+                        styles.receiptValueBold,
+                        { color: (displayedSettledRecord.withdrawnToOffice || 0) > 0 ? '#1D4ED8' : '#15803D' },
+                      ]}
+                    >
+                      {(displayedSettledRecord.withdrawnToOffice || 0) > 0
+                        ? `Retirado a oficina (${formatCOP(displayedSettledRecord.withdrawnToOffice || 0)})`
+                        : 'Queda en base de ruta hasta retiro de oficina'}
                     </Text>
                   </View>
 
@@ -390,21 +448,21 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                       style={[
                         styles.receiptValueBold,
                         {
-                          color: settledRecord.cashDifference === 0 ? COLORS.success : COLORS.danger,
+                          color: displayedSettledRecord.cashDifference === 0 ? COLORS.success : COLORS.danger,
                         },
                       ]}
                     >
-                      {settledRecord.cashDifference === 0
+                      {displayedSettledRecord.cashDifference === 0
                         ? 'Exacto ($0)'
-                        : formatCOP(settledRecord.cashDifference)}
+                        : formatCOP(displayedSettledRecord.cashDifference)}
                     </Text>
                   </View>
 
-                  {settledRecord.differenceJustification ? (
+                  {displayedSettledRecord.differenceJustification ? (
                     <View style={styles.receiptJustificationBox}>
                       <Text style={styles.receiptJustificationLabel}>OBSERVACIÓN / NÓMINA:</Text>
                       <Text style={styles.receiptJustificationText}>
-                        {settledRecord.differenceJustification}
+                        {displayedSettledRecord.differenceJustification}
                       </Text>
                     </View>
                   ) : null}
@@ -435,7 +493,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                 {/* 4. BOTÓN PRINCIPAL DESTACADO: ENVIAR A LA OFICINA */}
                 <TouchableOpacity
                   style={styles.sendWhatsAppMainBtn}
-                  onPress={() => handleSendWhatsApp(settledRecord)}
+                  onPress={() => handleSendWhatsApp(displayedSettledRecord)}
                   activeOpacity={0.85}
                 >
                   <MessageCircle size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
@@ -447,7 +505,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                 {/* 5. Acción Secundaria: Copiar */}
                 <TouchableOpacity
                   style={styles.secondaryCopyBtn}
-                  onPress={() => handleCopyReport(settledRecord)}
+                  onPress={() => handleCopyReport(displayedSettledRecord)}
                   activeOpacity={0.7}
                 >
                   {copied ? (
@@ -618,7 +676,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                   >
                     {isDeficitCoveredByBase
                       ? '(=) BALANCE NETO DEL DÍA (CUBIERTO POR BASE)'
-                      : '(=) EFECTIVO NETO A ENTREGAR A OFICINA'}
+                      : '(=) EFECTIVO EN RUTA AL CIERRE'}
                   </Text>
                   <Text
                     style={[
@@ -637,8 +695,8 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                     ]}
                   >
                     {isDeficitCoveredByBase
-                      ? `Hoy salió más en préstamos que Cobrado + Base (${formatCOP(collectedPlusBase)}) • Físico a entregar: ${formatCOP(netCashExpected)}`
-                      : 'Monto total que debes entregar físicamente al patrón o cajero'}
+                      ? `Hoy salió más en préstamos que Cobrado + Base (${formatCOP(collectedPlusBase)}) • Saldo en mano: ${formatCOP(netCashExpected)}`
+                      : 'Queda en base de ruta hasta que el Administrador registre el retiro a oficina'}
                   </Text>
                 </View>
 
@@ -737,8 +795,8 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
 
                     <View style={styles.formulaTotalRow}>
                       <View>
-                        <Text style={styles.formulaTotalLabel}>EFECTIVO FÍSICO A ENTREGAR</Text>
-                        <Text style={styles.formulaTotalSub}>Monto exacto a rendir en oficina</Text>
+                        <Text style={styles.formulaTotalLabel}>EFECTIVO EN RUTA AL CIERRE</Text>
+                        <Text style={styles.formulaTotalSub}>Queda en base hasta retiro registrado por oficina</Text>
                       </View>
                       <Text style={styles.formulaTotalValue}>
                         {formatCOP(cashHandedOver)}
@@ -758,7 +816,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
           </ScrollView>
 
           {/* Footer del Cobrador: Cerrar Cuadre */}
-          {!settledRecord && (
+          {!displayedSettledRecord && (
             <View style={styles.footer}>
               <TouchableOpacity
                 style={[styles.confirmBtn, isSubmitting && styles.confirmBtnDisabled]}

@@ -264,6 +264,7 @@ class LocalStore {
         savedLoans,
         savedInstallments,
         savedSession,
+        savedOperatingDate,
         savedPayments,
         savedRenewals,
         savedSettlements,
@@ -280,6 +281,7 @@ class LocalStore {
         safeStorage.getItem(STORAGE_KEYS.LOANS),
         safeStorage.getItem(STORAGE_KEYS.INSTALLMENTS),
         safeStorage.getItem(STORAGE_KEYS.SESSION),
+        safeStorage.getItem('@prestamos_operating_date'),
         safeStorage.getItem(STORAGE_KEYS.PAYMENTS),
         safeStorage.getItem(STORAGE_KEYS.RENEWALS),
         safeStorage.getItem(STORAGE_KEYS.SETTLEMENTS),
@@ -323,13 +325,31 @@ class LocalStore {
         this.installments = [];
       }
 
+      let parsedSavedSession: CollectionSession | null = null;
       if (savedSession) {
-        try { this.activeSession = JSON.parse(savedSession); } catch {}
+        try {
+          const parsed = JSON.parse(savedSession);
+          if (parsed && typeof parsed === 'object' && typeof parsed.date === 'string' && parsed.date.trim()) {
+            parsedSavedSession = parsed;
+          }
+        } catch {}
+      }
+      if (parsedSavedSession) {
+        this.activeSession = parsedSavedSession;
       } else {
+        const calendarToday = getLocalTodayStr();
+        const fallbackOpDate =
+          typeof savedOperatingDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(savedOperatingDate.trim()) &&
+          savedOperatingDate.trim() >= calendarToday
+            ? savedOperatingDate.trim()
+            : calendarToday;
         this.activeSession = {
-          id: `ses-${getLocalTodayStr()}`,
+          id: fallbackOpDate > calendarToday
+            ? `session-${fallbackOpDate}-${this.routes[0]?.id || 'ruta'}`
+            : `ses-${fallbackOpDate}`,
           routeId: this.routes[0]?.id || '',
-          date: getLocalTodayStr(),
+          date: fallbackOpDate,
           collectorId: this.routes[0]?.collectorId || this.users.find((u) => u.role === 'COBRADOR')?.id || '',
           status: 'OPEN',
           startTime: '07:30:00',
@@ -617,8 +637,23 @@ class LocalStore {
         }
 
       this.alignScenarioDatesIfNeeded();
+      const dedupedSettlements = this.deduplicateSettlements(this.settlements);
+      const settlementsChanged = dedupedSettlements.length !== this.settlements.length;
+      if (settlementsChanged) {
+        this.settlements = dedupedSettlements;
+      }
+      const sessionReconciled = this.reconcileActiveSessionWithSettlements(undefined, false);
+      if (settlementsChanged) {
+        await safeStorage.setItem(STORAGE_KEYS.SETTLEMENTS, JSON.stringify(this.settlements));
+      }
+      if (sessionReconciled && this.activeSession) {
+        await Promise.all([
+          safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession)),
+          safeStorage.setItem('@prestamos_operating_date', this.activeSession.date),
+        ]);
+      }
       this.isInitialized = true;
-      this.notify();
+      this.notify(false);
     } catch (error) {
       console.error('Error al inicializar LocalStore:', error);
       this.users = [];
@@ -632,7 +667,7 @@ class LocalStore {
       this.officeConfig = { ...DEFAULT_OFFICE_CONFIG };
       this.alignScenarioDatesIfNeeded();
       this.isInitialized = true;
-      this.notify();
+      this.notify(false);
     }
   }
 
@@ -697,21 +732,36 @@ class LocalStore {
    * - El total cobrado hoy arranca en $0 para la nueva jornada.
    * - Se abre una nueva sesión de recaudo para el día siguiente.
    */
-  public async renewCollectionDayAfterSettlement(nextTodayStr?: string): Promise<DailyRouteMetrics> {
-    const currentSessionDate = this.activeSession?.date || '2026-09-19';
+  public async renewCollectionDayAfterSettlement(
+    nextTodayStr?: string,
+    context?: { routeId?: string; collectorId?: string }
+  ): Promise<DailyRouteMetrics> {
+    const currentSessionDate = this.activeSession?.date || getLocalTodayStr();
     const nextDate = nextTodayStr || addDaysToDate(currentSessionDate, 1);
+    const targetRouteId =
+      (context?.routeId && context.routeId !== 'ALL' ? context.routeId : '') ||
+      this.activeSession?.routeId ||
+      this.routes[0]?.id ||
+      '';
+    const targetRouteObj = this.routes.find((r) => r.id === targetRouteId);
+    const targetCollectorId =
+      context?.collectorId ||
+      targetRouteObj?.collectorId ||
+      this.activeSession?.collectorId ||
+      this.users.find((u) => u.role === 'COBRADOR')?.id ||
+      '';
 
-    const routeMetrics = this.getDailyRouteMetrics(nextDate);
+    const routeMetrics = this.getDailyRouteMetrics(nextDate, targetRouteId || undefined);
     this.activeSession = {
-      id: `session-${nextDate}-${this.routes[0]?.id || 'ruta'}`,
+      id: `session-${nextDate}-${targetRouteId || 'ruta'}`,
       date: nextDate,
-      routeId: this.routes[0]?.id || '',
-      collectorId: this.routes[0]?.collectorId || this.users.find((u) => u.role === 'COBRADOR')?.id || '',
+      routeId: targetRouteId,
+      collectorId: targetCollectorId,
       status: 'OPEN',
       startTime: '07:00:00',
       expectedCollection: routeMetrics.expectedDailyGoal,
       collectedAmount: 0,
-      expectedCustomersCount: this.customers.length,
+      expectedCustomersCount: routeMetrics.expectedCustomersCount || this.customers.length,
       visitedCustomersCount: 0,
       notes: `Nueva jornada iniciada tras la liquidación exitosa del día ${currentSessionDate}.`,
     };
@@ -811,6 +861,213 @@ class LocalStore {
     }
     return this.activeLoanByCustomerId.get(customerId);
   }
+  /**
+   * Deduplica liquidaciones cerradas por (routeId, date) conservando el cierre canónico
+   * (prioriza ID remoto si coincide en fecha/ruta o el cierre sellado más antiguo).
+   */
+  private deduplicateSettlements(
+    list: DailySettlement[],
+    preferredIds?: Set<string>
+  ): DailySettlement[] {
+    const fallbackRouteId = this.routes[0]?.id || '';
+    const settledByRouteDate = new Map<string, DailySettlement>();
+    const nonSettledById = new Map<string, DailySettlement>();
+
+    for (const s of list) {
+      if (!s || !s.id) continue;
+      if (s.status !== 'SETTLED') {
+        nonSettledById.set(s.id, s);
+        continue;
+      }
+      const normalizedRoute = (s.routeId || fallbackRouteId || '').trim();
+      const normalizedDate = (s.date || '').trim();
+      if (!normalizedDate) {
+        nonSettledById.set(s.id, s);
+        continue;
+      }
+      const key = `${normalizedRoute}::${normalizedDate}`;
+      const existing = settledByRouteDate.get(key);
+      if (!existing) {
+        settledByRouteDate.set(key, s);
+        continue;
+      }
+      const curPreferred = Boolean(preferredIds?.has(s.id));
+      const extPreferred = Boolean(preferredIds?.has(existing.id));
+      if (curPreferred && !extPreferred) {
+        settledByRouteDate.set(key, s);
+      } else if (curPreferred === extPreferred) {
+        const curTs = (s.settledAt || '').trim();
+        const extTs = (existing.settledAt || '').trim();
+        if (curTs && (!extTs || curTs < extTs || (curTs === extTs && s.id < existing.id))) {
+          settledByRouteDate.set(key, s);
+        }
+      }
+    }
+
+    return [
+      ...Array.from(settledByRouteDate.values()),
+      ...Array.from(nonSettledById.values()),
+    ].sort((a, b) => (b.settledAt || '').localeCompare(a.settledAt || '') || b.id.localeCompare(a.id));
+  }
+
+  /**
+   * Retorna la liquidación SETTLED registrada para la ruta y fecha indicadas (fuente única de verdad).
+   */
+  public getSettlementForRouteDate(
+    routeId: string | undefined,
+    dateStr: string
+  ): DailySettlement | undefined {
+    const cleanDate = (dateStr || '').trim();
+    if (!cleanDate) return undefined;
+    const cleanRoute = routeId && routeId !== 'ALL' ? routeId.trim() : '';
+    const fallbackRouteId = this.routes[0]?.id || '';
+
+    if (cleanRoute) {
+      return this.settlements.find(
+        (s) =>
+          s.status === 'SETTLED' &&
+          s.date === cleanDate &&
+          ((s.routeId || fallbackRouteId || '').trim() === cleanRoute)
+      );
+    }
+
+    if (this.routes.length <= 1) {
+      return this.settlements.find(
+        (s) =>
+          s.status === 'SETTLED' &&
+          s.date === cleanDate &&
+          (!fallbackRouteId || !s.routeId || s.routeId === fallbackRouteId)
+      );
+    }
+
+    return undefined;
+  }
+
+  public hasSettledRouteDate(routeId: string | undefined, dateStr: string): boolean {
+    const cleanDate = (dateStr || '').trim();
+    if (!cleanDate) return false;
+    if (routeId && routeId !== 'ALL') {
+      return Boolean(this.getSettlementForRouteDate(routeId, cleanDate));
+    }
+    if (this.routes.length <= 1) {
+      return Boolean(this.getSettlementForRouteDate(this.routes[0]?.id, cleanDate));
+    }
+    return this.routes.every((r) => Boolean(this.getSettlementForRouteDate(r.id, cleanDate)));
+  }
+
+  /**
+   * Alinea `activeSession` con `daily_settlements`: si la ruta activa ya cerró la fecha actual,
+   * avanza la jornada al siguiente día sin permitir retroceder a una fecha ya sellada.
+   */
+  private reconcileActiveSessionWithSettlements(
+    preferredRouteId?: string,
+    persist: boolean = true
+  ): boolean {
+    const cleanPref =
+      preferredRouteId && preferredRouteId !== 'ALL' ? preferredRouteId.trim() : '';
+    const validRouteIds = new Set(this.routes.map((r) => r.id));
+    const singleRouteId = this.routes.length === 1 ? this.routes[0].id : '';
+    const existingSessionRoute =
+      this.activeSession?.routeId &&
+      (validRouteIds.size === 0 || validRouteIds.has(this.activeSession.routeId))
+        ? this.activeSession.routeId
+        : '';
+    const targetRouteId = cleanPref || singleRouteId || existingSessionRoute || this.routes[0]?.id || '';
+    const calendarToday = getLocalTodayStr();
+
+    const prevDate = this.activeSession?.date || '';
+    const prevRoute = this.activeSession?.routeId || '';
+    let candidateDate = prevDate || calendarToday;
+
+    // En oficinas multi-ruta: si el usuario cambia explícitamente a otra ruta distinta cuya jornada
+    // de hoy aún no está cerrada y no tiene movimientos futuros, re-anclar a la fecha calendario de hoy.
+    if (
+      cleanPref &&
+      prevRoute &&
+      prevRoute !== cleanPref &&
+      candidateDate > calendarToday &&
+      !this.hasSettledRouteDate(cleanPref, calendarToday)
+    ) {
+      const futureMetrics = this.getDailyRouteMetrics(candidateDate, cleanPref);
+      const hasFutureActivity =
+        futureMetrics.collectedToday > 0 ||
+        futureMetrics.disbursedToday > 0 ||
+        futureMetrics.expensesToday > 0;
+      if (!hasFutureActivity) {
+        candidateDate = calendarToday;
+      }
+    }
+
+    const scopeRouteForCheck =
+      cleanPref || (this.routes.length <= 1 ? targetRouteId : existingSessionRoute || undefined);
+    let guard = 0;
+    while (guard < 31 && this.hasSettledRouteDate(scopeRouteForCheck, candidateDate)) {
+      candidateDate = addDaysToDate(candidateDate, 1);
+      guard += 1;
+    }
+
+    const needsCreate = !this.activeSession;
+    const dateChanged = candidateDate !== prevDate;
+    const routeChanged = Boolean(cleanPref && cleanPref !== prevRoute);
+
+    if (!needsCreate && !dateChanged && !routeChanged) {
+      return false;
+    }
+
+    const routeObj = this.routes.find((r) => r.id === targetRouteId);
+    const collectorId =
+      routeObj?.collectorId ||
+      this.activeSession?.collectorId ||
+      this.users.find((u) => u.role === 'COBRADOR')?.id ||
+      '';
+
+    this.activeSession = {
+      id:
+        candidateDate > calendarToday || dateChanged
+          ? `session-${candidateDate}-${targetRouteId || 'ruta'}`
+          : this.activeSession?.id || `ses-${candidateDate}`,
+      routeId: targetRouteId,
+      date: candidateDate,
+      collectorId,
+      status: 'OPEN',
+      startTime: this.activeSession?.startTime || '07:30:00',
+      expectedCollection: dateChanged ? 0 : this.activeSession?.expectedCollection || 0,
+      collectedAmount: dateChanged ? 0 : this.activeSession?.collectedAmount || 0,
+      expectedCustomersCount: dateChanged ? 0 : this.activeSession?.expectedCustomersCount || 0,
+      visitedCustomersCount: dateChanged ? 0 : this.activeSession?.visitedCustomersCount || 0,
+      notes: dateChanged
+        ? `Jornada activa reconciliada tras cierre previo (${candidateDate}).`
+        : this.activeSession?.notes || 'Sesión operativa',
+    };
+
+    if (persist && this.isInitialized) {
+      safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession));
+      safeStorage.setItem('@prestamos_operating_date', candidateDate);
+    }
+    return true;
+  }
+
+  /**
+   * Reconcilia la jornada activa cuando el usuario inicia sesión o cambia de ruta en la UI.
+   */
+  public async reconcileSessionForActiveRoute(routeId?: string): Promise<void> {
+    const changed = this.reconcileActiveSessionWithSettlements(routeId, false);
+    if (!changed || !this.activeSession) return;
+    await Promise.all([
+      safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession)),
+      safeStorage.setItem('@prestamos_operating_date', this.activeSession.date),
+    ]);
+    this.notify(false);
+  }
+
+  /** Solo para pruebas automatizadas de ciclo de arranque / hidratación en frío. */
+  public resetForColdStartTest(): void {
+    this.isInitialized = false;
+    this.activeSession = null;
+    this.settlements = [];
+    this.metricsCache.clear();
+  }
+
   public getActiveSession(): CollectionSession {
     if (!this.activeSession) {
       const today = getLocalTodayStr();
@@ -827,7 +1084,12 @@ class LocalStore {
         visitedCustomersCount: 0,
         notes: 'Sesión operativa',
       };
-      safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession));
+      // CRÍTICO: Jamás sobrescribir STORAGE_KEYS.SESSION en disco antes de que initialize()
+      // termine de leer el almacenamiento; de lo contrario, el primer render destruye la jornada renovada.
+      if (this.isInitialized) {
+        this.reconcileActiveSessionWithSettlements(undefined, false);
+        safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession));
+      }
     }
     return this.activeSession;
   }
@@ -1020,11 +1282,12 @@ class LocalStore {
       this.installments = params.portfolio.installments;
       this.payments = params.portfolio.payments;
       this.renewals = params.portfolio.renewals || [];
-      this.settlements = params.portfolio.settlements || [];
+      this.settlements = this.deduplicateSettlements(params.portfolio.settlements || []);
       this.cashMovements = params.portfolio.cashMovements;
       this.promises = [];
       this.nonPaymentVisits = [];
       this.activeSession = null;
+      this.reconcileActiveSessionWithSettlements(undefined, false);
     }
 
     this.rebuildIndexes();
@@ -1044,6 +1307,9 @@ class LocalStore {
       this.activeSession
         ? safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession))
         : safeStorage.removeItem(STORAGE_KEYS.SESSION),
+      this.activeSession
+        ? safeStorage.setItem('@prestamos_operating_date', this.activeSession.date)
+        : safeStorage.removeItem('@prestamos_operating_date'),
     ]);
     this.notify(false);
   }
@@ -1369,7 +1635,10 @@ class LocalStore {
     }
     if (remote.payments.length > 0) this.payments = mergeById(this.payments, remote.payments);
     if (remote.renewals.length > 0) this.renewals = mergeById(this.renewals, remote.renewals);
-    if (remote.settlements.length > 0) this.settlements = mergeById(this.settlements, remote.settlements);
+    const remoteSettlementIds = new Set(remote.settlements.map((s) => s.id));
+    if (remote.settlements.length > 0) {
+      this.settlements = mergeById(this.settlements, remote.settlements);
+    }
     if (remote.cashMovements.length > 0) this.cashMovements = mergeById(this.cashMovements, remote.cashMovements);
 
     // Respetar lápidas de clientes eliminados (locales pendientes + confirmados en servidor)
@@ -1473,6 +1742,11 @@ class LocalStore {
       }
     }
 
+    // Consolidar liquidaciones únicas por (routeId, date) y reconciliar la jornada activa
+    // para que un cierre ya sellado (local o en Supabase) jamás retroceda ni se duplique.
+    this.settlements = this.deduplicateSettlements(this.settlements, remoteSettlementIds);
+    this.reconcileActiveSessionWithSettlements(undefined, false);
+
     this.rebuildIndexes();
     await Promise.all([
       safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig)),
@@ -1488,7 +1762,10 @@ class LocalStore {
       safeStorage.setItem(STORAGE_KEYS.PROMISES, JSON.stringify(this.promises)),
       safeStorage.setItem(STORAGE_KEYS.NON_PAYMENT_VISITS, JSON.stringify(this.nonPaymentVisits)),
       ...(this.activeSession
-        ? [safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession))]
+        ? [
+            safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession)),
+            safeStorage.setItem('@prestamos_operating_date', this.activeSession.date),
+          ]
         : []),
     ]);
     this.notify(false);
@@ -4034,7 +4311,27 @@ class LocalStore {
     const targetRouteId = effectiveRouteFilter || session.routeId || this.routes[0]?.id || '';
     const targetRouteObj = this.routes.find((r) => r.id === targetRouteId);
     const targetCollectorId =
-      params.collectorId || targetRouteObj?.collectorId || session.collectorId || 'usr-col-1';
+      params.collectorId ||
+      targetRouteObj?.collectorId ||
+      session.collectorId ||
+      this.users.find((u) => u.role === 'COBRADOR')?.id ||
+      this.users[0]?.id ||
+      '';
+
+    // Inmutabilidad e idempotencia: jamás permitir liquidar dos veces la misma ruta y fecha.
+    const existingSettlement = this.getSettlementForRouteDate(targetRouteId, session.date);
+    if (existingSettlement) {
+      const nextDayStr = addDaysToDate(session.date, 1);
+      if (this.activeSession?.date === session.date) {
+        await this.renewCollectionDayAfterSettlement(nextDayStr, {
+          routeId: targetRouteId,
+          collectorId: targetCollectorId,
+        });
+      }
+      throw new Error(
+        `La jornada del día ${session.date} para esta ruta ya fue liquidada y sellada (Folio #${existingSettlement.id.toUpperCase()}). Por seguridad contable, los cierres son inmutables y no pueden duplicarse.`
+      );
+    }
 
     if (params.openingRouteBase !== undefined) {
       await this.setSessionOpeningBase(
@@ -4223,7 +4520,10 @@ class LocalStore {
     // El día de cobro se renueva DESPUÉS de realizar la liquidación del día.
     // Al liquidar con éxito la jornada, el sistema renueva la ruta para el siguiente día:
     const nextDayStr = addDaysToDate(session.date, 1);
-    await this.renewCollectionDayAfterSettlement(nextDayStr);
+    await this.renewCollectionDayAfterSettlement(nextDayStr, {
+      routeId: targetRouteId,
+      collectorId: targetCollectorId,
+    });
 
     return settlement;
   }

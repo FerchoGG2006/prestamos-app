@@ -645,10 +645,8 @@ function MainApp({
     }
   };
 
-  // Fecha operativa de trabajo en ruta (se renueva oficialmente tras la liquidación del día)
-  const [todayStr, setTodayStr] = useState<string>(
-    () => localStore.getActiveSession()?.date || getLocalTodayStr()
-  );
+  // Fecha operativa de trabajo en ruta (se hidrata al finalizar localStore.initialize() sin sobrescribir disco)
+  const [todayStr, setTodayStr] = useState<string>(() => getLocalTodayStr());
 
   // Pilar 1: Seguridad en Calle — Bloqueo automático por inactividad o pase a segundo plano
   const [isSessionLocked, setIsSessionLocked] = useState(false);
@@ -827,8 +825,8 @@ function MainApp({
 
   const syncFromStore = () => {
     const activeSes = localStore.getActiveSession();
-    if (activeSes?.date && activeSes.date !== todayStr) {
-      setTodayStr(activeSes.date);
+    if (activeSes?.date) {
+      setTodayStr((prev) => (activeSes.date !== prev ? activeSes.date : prev));
     }
     setCustomers([...localStore.getCustomers()]);
     setLoans([...localStore.getLoans()]);
@@ -967,6 +965,12 @@ function MainApp({
         routes[0]?.id ||
         ''
       : selectedRouteId;
+
+  useEffect(() => {
+    if (isStoreHydrating || !currentUser) return;
+    const targetRoute = effectiveRouteFilter && effectiveRouteFilter !== 'ALL' ? effectiveRouteFilter : undefined;
+    localStore.reconcileSessionForActiveRoute(targetRoute).catch(() => {});
+  }, [effectiveRouteFilter, currentUser?.id, isStoreHydrating]);
 
   const fallbackRouteId = routes[0]?.id || '';
   const routeScopedCustomers =

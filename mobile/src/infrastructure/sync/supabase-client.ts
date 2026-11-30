@@ -729,7 +729,23 @@ class SupabaseSyncService {
       }
 
       if (data.settlements && data.settlements.length > 0) {
-        const setRows = data.settlements.map((s) => ({
+        const dedupedByRouteDate = new Map<string, DailySettlement>();
+        for (const s of data.settlements) {
+          if (!s?.id) continue;
+          if (s.status !== 'SETTLED') {
+            dedupedByRouteDate.set(`id::${s.id}`, s);
+            continue;
+          }
+          const key = `${(s.routeId || '').trim()}::${(s.date || '').trim()}`;
+          const prev = dedupedByRouteDate.get(key);
+          if (
+            !prev ||
+            ((s.settledAt || '') && (!(prev.settledAt || '') || (s.settledAt || '') < (prev.settledAt || '')))
+          ) {
+            dedupedByRouteDate.set(key, s);
+          }
+        }
+        const setRows = Array.from(dedupedByRouteDate.values()).map((s) => ({
           id: s.id,
           office_id: officeId,
           session_id: s.sessionId || null,
@@ -741,8 +757,23 @@ class SupabaseSyncService {
           settled_at: s.settledAt || new Date().toISOString(),
         }));
         for (let i = 0; i < setRows.length; i += chunkSize) {
-          const { error } = await this.client.from('daily_settlements').upsert(setRows.slice(i, i + chunkSize));
-          if (error) throw error;
+          const chunk = setRows.slice(i, i + chunkSize);
+          const { error } = await this.client.from('daily_settlements').upsert(chunk);
+          if (error) {
+            const msg = String(error.message || error.code || '');
+            if (msg.includes('23505') || msg.includes('uq_daily_settlements') || msg.includes('409')) {
+              for (const row of chunk) {
+                const { error: rowErr } = await this.client
+                  .from('daily_settlements')
+                  .upsert(row, { onConflict: 'id', ignoreDuplicates: true });
+                if (rowErr) {
+                  console.warn('[SupabaseSyncService] Liquidación duplicada omitida:', row.id, rowErr.message);
+                }
+              }
+            } else {
+              throw error;
+            }
+          }
         }
       }
 

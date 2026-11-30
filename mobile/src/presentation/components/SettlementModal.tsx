@@ -24,6 +24,7 @@ import { formatCOP } from '../../core/config/business-rules';
 import {
   calculateDailyCashReconciliation,
   filterSessionDayPayments,
+  getLocalTodayStr,
 } from '../../core/domain/calculator';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { localStore } from '../../infrastructure/storage/local-store';
@@ -126,6 +127,26 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const cashHandedOver = parseInt(cashHandedOverStr.replace(/\D/g, ''), 10) || 0;
   const cashDifference = netCashExpected - cashHandedOver;
 
+  const effectiveRouteId =
+    routeId && routeId !== 'ALL'
+      ? routeId
+      : session?.routeId || localStore.getRoutes()[0]?.id || '';
+  const calendarToday = getLocalTodayStr();
+  const hasCurrentDayActivity =
+    totalCollected > 0 || disbursedToday > 0 || expensesToday > 0 || recaudoRetiradoToday > 0;
+  const existingSettledForView =
+    localStore.getSettlementForRouteDate(effectiveRouteId, todayStr) ||
+    (todayStr > calendarToday && !hasCurrentDayActivity
+      ? localStore.getSettlementForRouteDate(effectiveRouteId, calendarToday)
+      : undefined);
+  const displayedSettledRecord = settledRecord || existingSettledForView || null;
+  const sealedDayMetrics = displayedSettledRecord
+    ? localStore.getDailyRouteMetrics(
+        displayedSettledRecord.date,
+        displayedSettledRecord.routeId || effectiveRouteId || undefined
+      )
+    : null;
+
   useEffect(() => {
     if (visible) {
       const initialOpening = metrics.openingRouteBase || 0;
@@ -138,7 +159,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       setImportJsonText('');
       setDeductPayroll(false);
       setPayrollAmountStr('');
-      setSettledRecord(null);
+      setSettledRecord(existingSettledForView || null);
       setCopied(false);
       const conf = localStore.getOfficeConfig();
       setTargetPhone(conf.supportPhone || '');
@@ -146,13 +167,20 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       setWifiStatusText('');
       setWifiConnected(null);
     }
-  }, [visible, metrics.openingRouteBase]);
+  }, [visible]);
 
   useEffect(() => {
-    if (visible && !settledRecord) {
+    if (visible && !displayedSettledRecord) {
+      const initialOpening = metrics.openingRouteBase || 0;
+      setOpeningRouteBaseStr(initialOpening > 0 ? String(initialOpening) : '0');
+    }
+  }, [visible, metrics.openingRouteBase, displayedSettledRecord]);
+
+  useEffect(() => {
+    if (visible && !displayedSettledRecord) {
       setCashHandedOverStr(netCashExpected.toString());
     }
-  }, [visible, netCashExpected, settledRecord]);
+  }, [visible, netCashExpected, displayedSettledRecord]);
 
   const handlePersistOpeningBase = async () => {
     if (!isManualOpeningOverride) {
@@ -209,6 +237,10 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   );
 
   const handleCloseSettlement = async () => {
+    if (displayedSettledRecord) {
+      setSettledRecord(displayedSettledRecord);
+      return;
+    }
     if (isWithdrawOverBase) {
       Alert.alert(
         'Retiro supera la base disponible',
@@ -246,7 +278,15 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       setSettledRecord(settlement);
       onSuccess();
     } catch (error: any) {
-      Alert.alert('Error', error.message || 'No se pudo cerrar la liquidación');
+      const alreadySettled =
+        localStore.getSettlementForRouteDate(effectiveRouteId, todayStr) ||
+        localStore.getSettlementForRouteDate(effectiveRouteId, calendarToday);
+      if (alreadySettled) {
+        setSettledRecord(alreadySettled);
+        onSuccess();
+      } else {
+        Alert.alert('Error', error.message || 'No se pudo cerrar la liquidación');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -450,6 +490,9 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
     const routeName = localStore.getRouteDisplayName(st?.routeId || session?.routeId || routeId);
     const reportDate = st?.date || session?.date || todayStr;
     const isSealed = Boolean(st);
+    const dayMetrics = st
+      ? localStore.getDailyRouteMetrics(st.date, st.routeId || effectiveRouteId || undefined)
+      : metrics;
 
     const actualCol = st ? st.actualCollection : metrics.collectedToday;
     const cashCol = st ? st.collectedCash : metrics.collectedCashToday;
@@ -457,7 +500,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
     const stOpeningBase = st?.openingRouteBase ?? openingRouteBase;
     const salidas = st ? st.salidasCount : metrics.salidasCount;
     const netDisbursed = st ? st.actualCashDisbursedTotal : metrics.disbursedToday;
-    const exp = expensesToday;
+    const exp = st ? dayMetrics.expensesToday || 0 : expensesToday;
     const handedOver = st ? st.cashHandedOver : cashHandedOver;
     const diff = st ? st.cashDifference : cashDifference;
     const diffJust = st?.differenceJustification || justification.trim();
@@ -476,14 +519,16 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       salidasCount: salidas,
       disbursedNet: netDisbursed,
       expenses: exp,
-      cashToHandOver: netCashExpected,
+      cashToHandOver: st ? st.cashHandedOver + (st.cashDifference || 0) : netCashExpected,
       cashHandedOver: handedOver,
       cashDifference: diff,
-      withdrawnToOffice: st?.withdrawnToOffice ?? withdrawToOfficeAmount,
-      overdueCustomersCount: metrics.overdueCustomersCount,
-      overdueTotalAmount: metrics.overdueTotalAmount,
-      visitedCount: metrics.visitedCustomersCount,
-      expectedCount: metrics.expectedCustomersCount,
+      withdrawnToOffice: st
+        ? Math.max(st.withdrawnToOffice || 0, dayMetrics.recaudoRetiradoToday || 0)
+        : withdrawToOfficeAmount,
+      overdueCustomersCount: dayMetrics.overdueCustomersCount,
+      overdueTotalAmount: dayMetrics.overdueTotalAmount,
+      visitedCount: dayMetrics.visitedCustomersCount,
+      expectedCount: dayMetrics.expectedCustomersCount,
       notes: diffJust,
     });
   };
@@ -560,11 +605,11 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>
-                {settledRecord ? 'Liquidación Oficial de Jornada' : 'Caja del Administrador'}
+                {displayedSettledRecord ? 'Liquidación Oficial de Jornada' : 'Caja del Administrador'}
               </Text>
               <Text style={styles.subtitle}>
-                {settledRecord
-                  ? `Jornada ${settledRecord.date} • Folio #${settledRecord.id.toUpperCase()}`
+                {displayedSettledRecord
+                  ? `Jornada ${displayedSettledRecord.date} • Folio #${displayedSettledRecord.id.toUpperCase()}`
                   : `Capital General • ${localStore.getRouteDisplayName(activeSession.routeId)} • Cartera.db`}
               </Text>
             </View>
@@ -578,7 +623,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {settledRecord ? (
+            {displayedSettledRecord ? (
               <View style={styles.postCloseContainer}>
                 {/* 1. Header con sello de éxito e inmutabilidad */}
                 <View style={styles.postCloseSuccessCard}>
@@ -587,11 +632,11 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   </View>
                   <Text style={styles.postCloseTitle}>¡Cuadre Cerrado y Sellado!</Text>
                   <Text style={styles.postCloseSubtitle}>
-                    La métrica de la jornada {settledRecord.date} ha sido congelada y registrada de forma inmutable. La ruta se renovó automáticamente para el siguiente día.
+                    La métrica de la jornada {displayedSettledRecord.date} ha sido congelada y registrada de forma inmutable. La ruta se renovó automáticamente para el siguiente día.
                   </Text>
                   <View style={styles.folioBadgeRow}>
                     <View style={styles.folioBadge}>
-                      <Text style={styles.folioBadgeText}>FOLIO: #{settledRecord.id.toUpperCase()}</Text>
+                      <Text style={styles.folioBadgeText}>FOLIO: #{displayedSettledRecord.id.toUpperCase()}</Text>
                     </View>
                     <View style={styles.sealedStatusBadge}>
                       <ShieldCheck size={12} color="#15803D" style={{ marginRight: 4 }} />
@@ -612,18 +657,18 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Fecha Liquidada:</Text>
-                    <Text style={styles.receiptValueBold}>{settledRecord.date}</Text>
+                    <Text style={styles.receiptValueBold}>{displayedSettledRecord.date}</Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Cobrador / Ruta:</Text>
                     <Text style={styles.receiptValue}>
-                      {localStore.getCollectorDisplayName(settledRecord.collectorId)} • {localStore.getRouteDisplayName(settledRecord.routeId)}
+                      {localStore.getCollectorDisplayName(displayedSettledRecord.collectorId)} • {localStore.getRouteDisplayName(displayedSettledRecord.routeId)}
                     </Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Hora de Cierre:</Text>
                     <Text style={styles.receiptValue}>
-                      {new Date(settledRecord.settledAt).toLocaleTimeString([], {
+                      {new Date(displayedSettledRecord.settledAt).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
@@ -636,30 +681,30 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Total Cobrado Hoy:</Text>
                     <Text style={[styles.receiptValueBold, { color: COLORS.success, fontSize: 15 }]}>
-                      {formatCOP(settledRecord.actualCollection)}
+                      {formatCOP(displayedSettledRecord.actualCollection)}
                     </Text>
                   </View>
                   <View style={[styles.receiptRow, { paddingLeft: 8 }]}>
                     <Text style={styles.receiptLabelSub}>• Efectivo:</Text>
-                    <Text style={styles.receiptValueSub}>{formatCOP(settledRecord.collectedCash)}</Text>
+                    <Text style={styles.receiptValueSub}>{formatCOP(displayedSettledRecord.collectedCash)}</Text>
                   </View>
                   <View style={[styles.receiptRow, { paddingLeft: 8 }]}>
                     <Text style={styles.receiptLabelSub}>• Digital (Nequi/Transf):</Text>
-                    <Text style={styles.receiptValueSub}>{formatCOP(settledRecord.collectedTransfers)}</Text>
+                    <Text style={styles.receiptValueSub}>{formatCOP(displayedSettledRecord.collectedTransfers)}</Text>
                   </View>
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(+) Base de Inicio (Ruta):</Text>
                     <Text style={[styles.receiptValueBold, { color: '#1D4ED8' }]}>
-                      {formatCOP(settledRecord.openingRouteBase || 0)}
+                      {formatCOP(displayedSettledRecord.openingRouteBase || 0)}
                     </Text>
                   </View>
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(=) Cobrado Hoy + Base:</Text>
                     <Text style={[styles.receiptValueBold, { color: '#0F172A' }]}>
                       {formatCOP(
-                        settledRecord.collectedPlusBase ??
-                          settledRecord.collectedCash + (settledRecord.openingRouteBase || 0)
+                        displayedSettledRecord.collectedPlusBase ??
+                          displayedSettledRecord.collectedCash + (displayedSettledRecord.openingRouteBase || 0)
                       )}
                     </Text>
                   </View>
@@ -667,22 +712,22 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(-) Gastos Ruta Deducidos:</Text>
                     <Text style={[styles.receiptValueBold, { color: '#ea580c' }]}>
-                      {formatCOP(expensesToday)}
+                      {formatCOP(sealedDayMetrics?.expensesToday ?? 0)}
                     </Text>
                   </View>
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>(=) Efectivo Entregado a Oficina:</Text>
                     <Text style={[styles.receiptValueBold, { color: COLORS.primary, fontSize: 15 }]}>
-                      {formatCOP(settledRecord.cashHandedOver)}
+                      {formatCOP(displayedSettledRecord.cashHandedOver)}
                     </Text>
                   </View>
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Destino Base Cierre:</Text>
-                    <Text style={[styles.receiptValueBold, { color: (settledRecord.withdrawnToOffice || 0) > 0 ? '#1D4ED8' : '#15803D' }]}>
-                      {(settledRecord.withdrawnToOffice || 0) > 0
-                        ? `Retirado ${formatCOP(settledRecord.withdrawnToOffice || 0)}`
+                    <Text style={[styles.receiptValueBold, { color: (displayedSettledRecord.withdrawnToOffice || 0) > 0 ? '#1D4ED8' : '#15803D' }]}>
+                      {(displayedSettledRecord.withdrawnToOffice || 0) > 0
+                        ? `Retirado ${formatCOP(displayedSettledRecord.withdrawnToOffice || 0)}`
                         : 'Queda en ruta para mañana'}
                     </Text>
                   </View>
@@ -693,21 +738,21 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                       style={[
                         styles.receiptValueBold,
                         {
-                          color: settledRecord.cashDifference === 0 ? COLORS.success : COLORS.danger,
+                          color: displayedSettledRecord.cashDifference === 0 ? COLORS.success : COLORS.danger,
                         },
                       ]}
                     >
-                      {settledRecord.cashDifference === 0
+                      {displayedSettledRecord.cashDifference === 0
                         ? 'Exacto ($0)'
-                        : formatCOP(settledRecord.cashDifference)}
+                        : formatCOP(displayedSettledRecord.cashDifference)}
                     </Text>
                   </View>
 
-                  {settledRecord.differenceJustification ? (
+                  {displayedSettledRecord.differenceJustification ? (
                     <View style={styles.receiptJustificationBox}>
                       <Text style={styles.receiptJustificationLabel}>OBSERVACIÓN / NÓMINA:</Text>
                       <Text style={styles.receiptJustificationText}>
-                        {settledRecord.differenceJustification}
+                        {displayedSettledRecord.differenceJustification}
                       </Text>
                     </View>
                   ) : null}
@@ -738,7 +783,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                 {/* 4. BOTÓN PRINCIPAL DESTACADO: ENVIAR A LA OFICINA */}
                 <TouchableOpacity
                   style={styles.sendWhatsAppMainBtn}
-                  onPress={() => handleSendWhatsAppReport(settledRecord)}
+                  onPress={() => handleSendWhatsAppReport(displayedSettledRecord)}
                   activeOpacity={0.85}
                 >
                   <MessageCircle size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
@@ -751,7 +796,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                 <View style={styles.postCloseSecondaryRow}>
                   <TouchableOpacity
                     style={styles.secondaryActionBtn}
-                    onPress={() => handleCopyReport(settledRecord)}
+                    onPress={() => handleCopyReport(displayedSettledRecord)}
                     activeOpacity={0.7}
                   >
                     {copied ? (
@@ -1495,7 +1540,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         </ScrollView>
 
           {/* Footer: solo visible en Fase 1 (Antes del cierre) */}
-          {!settledRecord && (
+          {!displayedSettledRecord && (
             <View style={styles.footer}>
               <TouchableOpacity
                 style={[styles.confirmBtn, isSubmitting && styles.confirmBtnDisabled]}
