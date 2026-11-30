@@ -13,6 +13,7 @@ import {
   Modal,
   Alert,
   Animated,
+  Linking,
 } from 'react-native';
 import { User, Route } from '../../../core/domain/types';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,6 +44,11 @@ import {
   useShakeAnimation,
 } from '../../components/MotionPrimitives';
 import { WEB_BUILD_LABEL } from '../../utils/appUpdates';
+import {
+  VENDOR_WHATSAPP_DISPLAY,
+  buildVendorAccessRequestUrl,
+  buildVendorPasswordSupportUrl,
+} from '../../../core/utils/vendor-support';
 
 interface LoginViewProps {
   users: User[];
@@ -121,6 +127,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showRecoveryForm, setShowRecoveryForm] = useState(false);
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [recoveryNewPasswordInput, setRecoveryNewPasswordInput] = useState('');
+  const [forgotModalVisible, setForgotModalVisible] = useState(false);
+
+  const openWhatsAppUrl = async (url: string) => {
+    try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } else {
+        await Linking.openURL(url);
+      }
+    } catch {
+      Alert.alert(
+        'WhatsApp Kredia',
+        `Escríbenos directamente al ${VENDOR_WHATSAPP_DISPLAY} para recibir atención inmediata.`
+      );
+    }
+  };
 
   const handleCloudCredentialLogin = async (cleanUser: string, cleanPass: string) => {
     setIsLoading(true);
@@ -788,23 +810,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </TouchableOpacity>
           )}
 
-          {/* Botón para Configurar Oficina (solo visible cuando ya hay una oficina vinculada o datos locales) */}
-          {isOfficeRegistered && (
+          {/* Enlaces secundarios discretos: recuperación de contraseña y solicitud comercial */}
+          <View style={styles.secondaryLinksWrap}>
             <TouchableOpacity
-              style={styles.setupPill}
-              activeOpacity={0.75}
-              onPress={openSetupModal}
+              style={styles.secondaryLinkBtn}
+              activeOpacity={0.7}
+              onPress={() => setForgotModalVisible(true)}
             >
-              <SlidersHorizontal
-                size={14}
-                color={COLORS.primary}
-                style={{ marginRight: 6 }}
-              />
-              <Text style={styles.setupPillText}>
-                Configurar oficina y rutas (Requiere clave Admin)
+              <Text style={styles.forgotLinkText}>¿Olvidaste tu contraseña?</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.secondaryLinkBtn}
+              activeOpacity={0.7}
+              onPress={() => openWhatsAppUrl(buildVendorAccessRequestUrl())}
+            >
+              <Text style={styles.requestAccessLinkText}>
+                ¿Quieres Kredia para tu oficina? Solicitar acceso por WhatsApp
               </Text>
             </TouchableOpacity>
-          )}
+          </View>
 
           {/* Indicador de versión y botón de actualización forzada */}
           <View style={{ marginTop: 18, alignItems: 'center', paddingBottom: 24 }}>
@@ -847,6 +872,62 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </View>
         </View>
       </ScrollView>
+
+      {/* Modal de Ayuda: ¿Olvidaste tu contraseña? */}
+      <Modal
+        visible={forgotModalVisible}
+        animationType="fade"
+        transparent
+        statusBarTranslucent={false}
+        onRequestClose={() => setForgotModalVisible(false)}
+      >
+        <View
+          style={[
+            styles.modalOverlay,
+            {
+              paddingTop: Math.max(insets.top, 12),
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          <View style={styles.forgotModalCard}>
+            <View style={styles.forgotModalHeader}>
+              <Text style={styles.modalTitle}>¿Olvidaste tu contraseña?</Text>
+              <TouchableOpacity
+                onPress={() => setForgotModalVisible(false)}
+                style={styles.closeBtn}
+              >
+                <X size={16} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.forgotBodyText}>
+              • <Text style={{ fontWeight: '800', color: COLORS.textPrimary }}>Si eres cobrador:</Text> solicita el cambio de clave a tu Administrador de oficina (puede actualizarla al instante desde Configuración).
+            </Text>
+            <Text style={[styles.forgotBodyText, { marginTop: 10 }]}>
+              • <Text style={{ fontWeight: '800', color: COLORS.textPrimary }}>Si eres Administrador:</Text> escríbenos por WhatsApp al {VENDOR_WHATSAPP_DISPLAY} para verificar tu titularidad y restablecer tu acceso.
+            </Text>
+            <View style={styles.forgotModalActions}>
+              <TouchableOpacity
+                style={styles.forgotCloseBtn}
+                activeOpacity={0.75}
+                onPress={() => setForgotModalVisible(false)}
+              >
+                <Text style={styles.forgotCloseBtnText}>Cerrar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.forgotWhatsAppBtn}
+                activeOpacity={0.8}
+                onPress={() => {
+                  setForgotModalVisible(false);
+                  openWhatsAppUrl(buildVendorPasswordSupportUrl(username));
+                }}
+              >
+                <Text style={styles.forgotWhatsAppBtnText}>Escribir por WhatsApp</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal de Configuración de Oficina y Credenciales */}
       <Modal
@@ -1465,6 +1546,86 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
     fontSize: 12,
     fontWeight: '600',
+  },
+  secondaryLinksWrap: {
+    alignItems: 'center',
+    marginTop: 14,
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  secondaryLinkBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  forgotLinkText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  requestAccessLinkText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primary,
+    textAlign: 'center',
+    textDecorationLine: 'underline',
+  },
+  forgotModalCard: {
+    backgroundColor: COLORS.bgSecondary,
+    borderRadius: 20,
+    padding: 20,
+    width: '100%',
+    maxWidth: 400,
+    alignSelf: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  forgotModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  forgotBodyText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.textSecondary,
+  },
+  forgotModalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 18,
+  },
+  forgotCloseBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  forgotCloseBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  forgotWhatsAppBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#16A34A',
+  },
+  forgotWhatsAppBtnText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
   modalOverlay: {
     flex: 1,

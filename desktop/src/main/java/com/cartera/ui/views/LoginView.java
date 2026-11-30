@@ -1,33 +1,50 @@
 package com.cartera.ui.views;
 
+import com.cartera.infrastructure.licensing.OfficeLicensingService;
 import com.cartera.infrastructure.security.AuthService;
+import com.cartera.infrastructure.security.RememberedLoginStore;
 import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.ui.util.MotionUtil;
+import com.cartera.ui.util.UiLabels;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.awt.Desktop;
+import java.net.URI;
 import java.util.function.Consumer;
 
 /**
  * Pantalla de inicio de sesión con Identidad Propia de la Aplicación (Kredia).
- * Solo solicita Usuario y Contraseña, identificando automáticamente rol y ruta asignada.
+ * Solicita Usuario y Contraseña, con ver/ocultar clave, recordar sesión cifrada local,
+ * recuperación/solicitud por WhatsApp y acceso oculto de distribuidor (Ctrl+Shift+K o 5 clics en el logo).
  */
 public class LoginView extends StackPane {
 
     private static final Logger LOG = LoggerFactory.getLogger(LoginView.class);
+    private static final int SECRET_LOGO_CLICKS = 5;
+    private static final long SECRET_CLICK_WINDOW_MS = 2_500L;
 
     private final AuthService authService;
     private final Consumer<UserSession> onLoginSuccess;
-    private com.cartera.infrastructure.licensing.OfficeLicensingService licensingService;
+    private final RememberedLoginStore rememberedLoginStore = RememberedLoginStore.defaultStore();
+    private OfficeLicensingService licensingService;
     private com.cartera.sync.application.DesktopCloudSyncService cloudSyncService;
 
-    public void setOfficeLicensingService(com.cartera.infrastructure.licensing.OfficeLicensingService licensingService) {
+    private int logoTapCount = 0;
+    private long lastLogoTapMs = 0L;
+    private boolean passwordVisible = false;
+
+    public void setOfficeLicensingService(OfficeLicensingService licensingService) {
         this.licensingService = licensingService;
     }
 
@@ -38,6 +55,9 @@ public class LoginView extends StackPane {
     private final Label lblActiveOfficeBadge = new Label();
     private final TextField txtUsername = new TextField();
     private final PasswordField txtPassword = new PasswordField();
+    private final TextField txtPasswordVisible = new TextField();
+    private final Button btnTogglePassword = new Button("Ver");
+    private final CheckBox chkRemember = new CheckBox("Recordar contraseña en este equipo");
     private final Label lblError = new Label();
     private final Label lblSuccess = new Label();
     private final Button btnLogin = new Button("Ingresar");
@@ -52,7 +72,9 @@ public class LoginView extends StackPane {
         setPadding(new Insets(24));
 
         buildUI();
+        installSecretVendorShortcut();
         refreshDynamicData();
+        loadRememberedCredentials();
     }
 
     private void buildUI() {
@@ -68,6 +90,19 @@ public class LoginView extends StackPane {
         wordmark.setFitWidth(152);
         wordmark.setPreserveRatio(true);
         wordmark.setAccessibleText("Kredia");
+        wordmark.setOnMouseClicked(e -> {
+            long now = System.currentTimeMillis();
+            if (now - lastLogoTapMs > SECRET_CLICK_WINDOW_MS) {
+                logoTapCount = 0;
+            }
+            lastLogoTapMs = now;
+            logoTapCount++;
+            if (logoTapCount >= SECRET_LOGO_CLICKS) {
+                logoTapCount = 0;
+                openVendorPanel();
+            }
+        });
+
         Label subtitle = new Label("Sistema de Gestión de Cartera y Rutas");
         subtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 12px; -fx-font-weight: bold;");
 
@@ -77,7 +112,7 @@ public class LoginView extends StackPane {
 
         header.getChildren().addAll(wordmark, subtitle, lblActiveOfficeBadge);
 
-        // Tarjeta Blanca: solo Usuario y Contraseña
+        // Tarjeta Blanca: Usuario y Contraseña
         loginCard = new VBox(12);
         loginCard.setAlignment(Pos.CENTER_LEFT);
         loginCard.setPadding(new Insets(22));
@@ -103,12 +138,38 @@ public class LoginView extends StackPane {
 
         Label lblPass = new Label("Contraseña");
         lblPass.setStyle("-fx-text-fill: #334155; -fx-font-size: 12px; -fx-font-weight: bold;");
+
+        String innerPassStyle = "-fx-background-color: transparent; -fx-text-fill: #0f172a; -fx-prompt-text-fill: #94a3b8; -fx-border-color: transparent; -fx-padding: 10 8 10 12; -fx-font-size: 13.5px;";
         txtPassword.setPromptText("Ingresa tu contraseña");
         txtPassword.setMaxWidth(Double.MAX_VALUE);
-        txtPassword.setStyle("-fx-background-color: #f8fafc; -fx-text-fill: #0f172a; -fx-prompt-text-fill: #94a3b8; -fx-border-color: #cbd5e1; -fx-border-radius: 12; -fx-background-radius: 12; -fx-padding: 10 12; -fx-font-size: 13.5px;");
+        txtPassword.setStyle(innerPassStyle);
 
-        txtUsername.setOnAction(e -> txtPassword.requestFocus());
+        txtPasswordVisible.setPromptText("Ingresa tu contraseña");
+        txtPasswordVisible.setMaxWidth(Double.MAX_VALUE);
+        txtPasswordVisible.setStyle(innerPassStyle);
+        txtPasswordVisible.setVisible(false);
+        txtPasswordVisible.setManaged(false);
+        txtPasswordVisible.textProperty().bindBidirectional(txtPassword.textProperty());
+
+        StackPane passwordInputStack = new StackPane(txtPassword, txtPasswordVisible);
+        HBox.setHgrow(passwordInputStack, Priority.ALWAYS);
+
+        UiLabels.keepFullText(btnTogglePassword);
+        btnTogglePassword.setFocusTraversable(false);
+        btnTogglePassword.setStyle("-fx-background-color: transparent; -fx-text-fill: #64748b; -fx-font-size: 11.5px; -fx-font-weight: bold; -fx-padding: 6 10; -fx-cursor: hand;");
+        btnTogglePassword.setOnAction(e -> togglePasswordVisibility());
+
+        HBox passwordBox = new HBox(4, passwordInputStack, btnTogglePassword);
+        passwordBox.setAlignment(Pos.CENTER_LEFT);
+        passwordBox.setMaxWidth(Double.MAX_VALUE);
+        passwordBox.setStyle("-fx-background-color: #f8fafc; -fx-border-color: #cbd5e1; -fx-border-radius: 12; -fx-background-radius: 12;");
+
+        txtUsername.setOnAction(e -> focusPasswordField());
         txtPassword.setOnAction(e -> doLogin());
+        txtPasswordVisible.setOnAction(e -> doLogin());
+
+        chkRemember.setSelected(true);
+        chkRemember.setStyle("-fx-text-fill: #475569; -fx-font-size: 12px; -fx-font-weight: 600; -fx-cursor: hand;");
 
         btnLogin.setMaxWidth(Double.MAX_VALUE);
         btnLogin.setMinHeight(42);
@@ -116,41 +177,145 @@ public class LoginView extends StackPane {
         btnLogin.setOnAction(e -> doLogin());
         MotionUtil.installTactileButton(btnLogin);
 
-        loginCard.getChildren().addAll(lblSuccess, lblError, lblUser, txtUsername, lblPass, txtPassword, btnLogin);
+        loginCard.getChildren().addAll(lblSuccess, lblError, lblUser, txtUsername, lblPass, passwordBox, chkRemember, btnLogin);
 
-        Button btnVendorPanel = new Button("Acceso distribuidor");
-        btnVendorPanel.setMinHeight(30);
-        btnVendorPanel.setStyle("-fx-background-color: transparent; -fx-text-fill: #64748b; -fx-font-size: 11.5px; -fx-font-weight: bold; -fx-cursor: hand; -fx-underline: true;");
-        btnVendorPanel.setOnAction(e -> {
-            Stage st = (getScene() != null && getScene().getWindow() instanceof Stage s) ? s : null;
-            if (licensingService == null) {
-                Alert a = new Alert(Alert.AlertType.WARNING, "El servicio comercial aún no está disponible. Reinicia la aplicación.", ButtonType.OK);
-                a.setTitle("Acceso distribuidor");
-                a.setHeaderText("Panel no disponible");
-                if (st != null) a.initOwner(st);
-                a.showAndWait();
-                return;
-            }
-            try {
-                new VendorLicensingDialog(st, licensingService).show();
-                refreshDynamicData();
-            } catch (Throwable ex) {
-                LOG.error("Error abriendo Panel Comercial de Distribuidor", ex);
-                Alert a = new Alert(Alert.AlertType.ERROR, "No se pudo abrir el panel de distribuidor: " + ex.getMessage(), ButtonType.OK);
-                a.setTitle("Error");
-                a.setHeaderText("Error al abrir Acceso distribuidor");
-                if (st != null) a.initOwner(st);
-                a.showAndWait();
-            }
-        });
+        // Enlaces secundarios discretos (sin botón visible de distribuidor)
+        Hyperlink lnkForgot = UiLabels.keepFullText(new Hyperlink("¿Olvidaste tu contraseña?"));
+        lnkForgot.setStyle("-fx-text-fill: #475569; -fx-font-size: 12px; -fx-font-weight: bold; -fx-border-color: transparent; -fx-padding: 2 4;");
+        lnkForgot.setOnAction(e -> showForgotPasswordHelp());
+
+        Hyperlink lnkRequestAccess = UiLabels.keepFullText(new Hyperlink("¿Quieres Kredia para tu oficina? Solicitar acceso por WhatsApp"));
+        lnkRequestAccess.setStyle("-fx-text-fill: #0f766e; -fx-font-size: 12px; -fx-font-weight: bold; -fx-border-color: transparent; -fx-padding: 2 4;");
+        lnkRequestAccess.setWrapText(true);
+        lnkRequestAccess.setOnAction(e -> openExternalWhatsApp(
+                OfficeLicensingService.buildVendorAccessRequestUrl(),
+                "Se abrió WhatsApp (" + OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY + ") para solicitar acceso de oficina."
+        ));
+
+        VBox linksBox = new VBox(4, lnkForgot, lnkRequestAccess);
+        linksBox.setAlignment(Pos.CENTER);
 
         Label lblVersion = new Label("Kredia Desktop " + com.cartera.infrastructure.version.AppVersion.shortTag()
                 + " (" + com.cartera.infrastructure.version.AppVersion.BUILD_DATE + ")");
         lblVersion.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 10.5px;");
 
-        wrapper.getChildren().addAll(header, loginCard, btnVendorPanel, lblVersion);
+        wrapper.getChildren().addAll(header, loginCard, linksBox, lblVersion);
         getChildren().add(wrapper);
+        UiLabels.ensureReadableButtons(this);
         MotionUtil.transitionView(wrapper);
+    }
+
+    private void installSecretVendorShortcut() {
+        javafx.event.EventHandler<KeyEvent> shortcutHandler = event -> {
+            if (event.isControlDown() && event.isShiftDown() && event.getCode() == KeyCode.K) {
+                event.consume();
+                openVendorPanel();
+            }
+        };
+        addEventFilter(KeyEvent.KEY_PRESSED, shortcutHandler);
+        sceneProperty().addListener((obs, oldScene, newScene) -> {
+            if (oldScene != null) {
+                oldScene.removeEventFilter(KeyEvent.KEY_PRESSED, shortcutHandler);
+            }
+            if (newScene != null) {
+                newScene.addEventFilter(KeyEvent.KEY_PRESSED, shortcutHandler);
+            }
+        });
+    }
+
+    private void togglePasswordVisibility() {
+        passwordVisible = !passwordVisible;
+        txtPassword.setVisible(!passwordVisible);
+        txtPassword.setManaged(!passwordVisible);
+        txtPasswordVisible.setVisible(passwordVisible);
+        txtPasswordVisible.setManaged(passwordVisible);
+        btnTogglePassword.setText(passwordVisible ? "Ocultar" : "Ver");
+        focusPasswordField();
+    }
+
+    private void focusPasswordField() {
+        if (passwordVisible) {
+            txtPasswordVisible.requestFocus();
+            txtPasswordVisible.positionCaret(txtPasswordVisible.getText().length());
+        } else {
+            txtPassword.requestFocus();
+            txtPassword.positionCaret(txtPassword.getText().length());
+        }
+    }
+
+    private void loadRememberedCredentials() {
+        rememberedLoginStore.load().ifPresent(creds -> {
+            txtUsername.setText(creds.username());
+            txtPassword.setText(creds.password());
+            chkRemember.setSelected(true);
+        });
+    }
+
+    private void openVendorPanel() {
+        if (!isVisible() || getScene() == null) {
+            return;
+        }
+        Stage st = (getScene().getWindow() instanceof Stage s) ? s : null;
+        if (licensingService == null) {
+            Alert a = new Alert(Alert.AlertType.WARNING, "El servicio comercial aún no está disponible. Reinicia la aplicación.", ButtonType.OK);
+            a.setTitle("Panel Comercial");
+            a.setHeaderText("Panel no disponible");
+            if (st != null) a.initOwner(st);
+            a.showAndWait();
+            return;
+        }
+        try {
+            new VendorLicensingDialog(st, licensingService).show();
+            refreshDynamicData();
+        } catch (Throwable ex) {
+            LOG.error("Error abriendo Panel Comercial de Distribuidor", ex);
+            Alert a = new Alert(Alert.AlertType.ERROR, "No se pudo abrir el panel de distribuidor: " + ex.getMessage(), ButtonType.OK);
+            a.setTitle("Error");
+            a.setHeaderText("Error al abrir Panel Comercial");
+            if (st != null) a.initOwner(st);
+            a.showAndWait();
+        }
+    }
+
+    private void showForgotPasswordHelp() {
+        Stage st = (getScene() != null && getScene().getWindow() instanceof Stage s) ? s : null;
+        Alert alert = new Alert(Alert.AlertType.INFORMATION);
+        if (st != null) alert.initOwner(st);
+        alert.setTitle("Recuperación de contraseña");
+        alert.setHeaderText("¿Olvidaste tu contraseña de Kredia?");
+        alert.setContentText(
+                "• Si eres cobrador de ruta: solicita el cambio de clave directamente a tu Administrador de oficina (él puede actualizarla al instante desde Configuración → Cobradores).\n\n"
+                        + "• Si eres Administrador de oficina: escríbenos por WhatsApp al "
+                        + OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY
+                        + " para verificar tu titularidad y restablecer tu acceso."
+        );
+        ButtonType btnWhatsApp = new ButtonType("Escribir por WhatsApp", ButtonBar.ButtonData.OK_DONE);
+        ButtonType btnClose = new ButtonType("Cerrar", ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(btnWhatsApp, btnClose);
+        alert.showAndWait().ifPresent(chosen -> {
+            if (chosen == btnWhatsApp) {
+                openExternalWhatsApp(
+                        OfficeLicensingService.buildVendorPasswordSupportUrl(txtUsername.getText()),
+                        "Se abrió WhatsApp (" + OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY + ") con soporte de acceso."
+                );
+            }
+        });
+    }
+
+    private void openExternalWhatsApp(String url, String successMessage) {
+        try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(URI.create(url));
+                showSuccess(successMessage);
+                return;
+            }
+        } catch (Exception ex) {
+            LOG.warn("No se pudo abrir el navegador para WhatsApp: {}", ex.getMessage());
+        }
+        ClipboardContent cc = new ClipboardContent();
+        cc.putString(OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY);
+        Clipboard.getSystemClipboard().setContent(cc);
+        showSuccess("Número de WhatsApp copiado al portapapeles: " + OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY);
     }
 
     private void refreshDynamicData() {
@@ -177,6 +342,7 @@ public class LoginView extends StackPane {
         }
         String username = txtUsername.getText();
         String password = txtPassword.getText();
+        boolean remember = chkRemember.isSelected();
 
         if (username == null || username.trim().isEmpty() || password == null || password.isEmpty()) {
             showError("Ingresa tu usuario y contraseña.");
@@ -186,6 +352,9 @@ public class LoginView extends StackPane {
         btnLogin.setDisable(true);
         txtUsername.setDisable(true);
         txtPassword.setDisable(true);
+        txtPasswordVisible.setDisable(true);
+        btnTogglePassword.setDisable(true);
+        chkRemember.setDisable(true);
         btnLogin.setText("Ingresando...");
         lblError.setVisible(false);
         lblError.setManaged(false);
@@ -212,8 +381,16 @@ public class LoginView extends StackPane {
                     btnLogin.setDisable(false);
                     txtUsername.setDisable(false);
                     txtPassword.setDisable(false);
+                    txtPasswordVisible.setDisable(false);
+                    btnTogglePassword.setDisable(false);
+                    chkRemember.setDisable(false);
                     btnLogin.setText("Ingresar");
                     if (ok && session != null) {
+                        if (remember) {
+                            rememberedLoginStore.save(username.trim(), password);
+                        } else {
+                            rememberedLoginStore.clear();
+                        }
                         try {
                             if (session.isCollector()) {
                                 String assignedRoute = authService.getActiveRoutes().stream()
@@ -238,7 +415,7 @@ public class LoginView extends StackPane {
                     } else {
                         showError(errMsg == null || errMsg.isBlank() ? "Usuario o contraseña incorrectos." : errMsg);
                         txtPassword.clear();
-                        txtPassword.requestFocus();
+                        focusPasswordField();
                     }
                 });
             } catch (Exception ex) {
@@ -247,6 +424,9 @@ public class LoginView extends StackPane {
                     btnLogin.setDisable(false);
                     txtUsername.setDisable(false);
                     txtPassword.setDisable(false);
+                    txtPasswordVisible.setDisable(false);
+                    btnTogglePassword.setDisable(false);
+                    chkRemember.setDisable(false);
                     btnLogin.setText("Ingresar");
                     showError("No se pudo iniciar sesión. Intenta nuevamente.");
                 });
@@ -265,14 +445,35 @@ public class LoginView extends StackPane {
         MotionUtil.shakeError(loginCard);
     }
 
+    private void showSuccess(String message) {
+        lblError.setVisible(false);
+        lblError.setManaged(false);
+        lblSuccess.setText(message);
+        lblSuccess.setVisible(true);
+        lblSuccess.setManaged(true);
+    }
+
     public void reset() {
         refreshDynamicData();
-        txtUsername.clear();
-        txtPassword.clear();
+        logoTapCount = 0;
+        if (passwordVisible) {
+            togglePasswordVisibility();
+        }
         lblError.setVisible(false);
         lblError.setManaged(false);
         lblSuccess.setVisible(false);
         lblSuccess.setManaged(false);
-        txtUsername.requestFocus();
+        var remembered = rememberedLoginStore.load();
+        if (remembered.isPresent()) {
+            txtUsername.setText(remembered.get().username());
+            txtPassword.setText(remembered.get().password());
+            chkRemember.setSelected(true);
+            btnLogin.requestFocus();
+        } else {
+            txtUsername.clear();
+            txtPassword.clear();
+            chkRemember.setSelected(false);
+            txtUsername.requestFocus();
+        }
     }
 }

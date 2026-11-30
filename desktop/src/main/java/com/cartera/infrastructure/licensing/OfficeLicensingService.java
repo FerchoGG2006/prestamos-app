@@ -42,6 +42,25 @@ public class OfficeLicensingService {
     public static final String KEY_VENDOR_MASTER_PIN_HASH = "vendor.master_pin_hash";
     public static final String KEY_RECOVERY_READ_ONLY = "recovery.read_only_mode";
 
+    public static final String VENDOR_WHATSAPP_PHONE = "573005390069";
+    public static final String VENDOR_WHATSAPP_DISPLAY = "+57 300 539 0069";
+
+    public static String buildVendorAccessRequestUrl() {
+        String msg = "Hola, estoy interesado en adquirir Kredia para mi oficina de cartera. ¿Me puedes brindar información y activar acceso?";
+        return "https://wa.me/" + VENDOR_WHATSAPP_PHONE + "?text="
+                + java.net.URLEncoder.encode(msg, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    public static String buildVendorPasswordSupportUrl(String username) {
+        String cleanUser = username == null ? "" : username.trim();
+        String msg = cleanUser.isEmpty()
+                ? "Hola, soy administrador de una oficina en Kredia y necesito apoyo para restablecer mi contraseña."
+                : "Hola, soy administrador de una oficina en Kredia (usuario: " + cleanUser
+                + ") y necesito apoyo para restablecer mi contraseña.";
+        return "https://wa.me/" + VENDOR_WHATSAPP_PHONE + "?text="
+                + java.net.URLEncoder.encode(msg, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final SecureRandom RANDOM = new SecureRandom();
 

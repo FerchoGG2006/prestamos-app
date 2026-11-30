@@ -144,6 +144,7 @@ import { ErrorBoundary } from './src/presentation/components/ErrorBoundary';
 import { RouteSelectorModal } from './src/presentation/components/RouteSelectorModal';
 import { NotificationsModal } from './src/presentation/components/NotificationsModal';
 import { formatAccountStatementReminder, openWhatsAppReceipt } from './src/core/utils/whatsapp-receipt';
+import { shouldShowNewOfficeWelcomeBanner } from './src/core/utils/vendor-support';
 import { LoginView } from './src/presentation/views/auth/LoginView';
 import { PublicReceiptView } from './src/presentation/views/public/PublicReceiptView';
 import { safeStorage } from './src/infrastructure/storage/local-store';
@@ -532,6 +533,35 @@ function MainApp({
   const [officeConfig, setOfficeConfig] = useState<OfficeCompanyConfig>(() =>
     localStore.getOfficeConfig()
   );
+  const [welcomeBannerDismissed, setWelcomeBannerDismissed] = useState<boolean>(false);
+
+  const welcomeBannerStorageKey = `@kredia_welcome_banner_dismissed_${(officeConfig.officeId || 'local').trim()}`;
+
+  useEffect(() => {
+    let active = true;
+    safeStorage
+      .getItem(welcomeBannerStorageKey)
+      .then((val) => {
+        if (active) setWelcomeBannerDismissed(val === 'true');
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [welcomeBannerStorageKey]);
+
+  const dismissWelcomeBanner = () => {
+    setWelcomeBannerDismissed(true);
+    safeStorage.setItem(welcomeBannerStorageKey, 'true').catch(() => {});
+  };
+
+  const showNewOfficeWelcomeBanner = shouldShowNewOfficeWelcomeBanner({
+    userRole: currentUser?.role,
+    activeViewRole: userRole,
+    customersCount: customers.length,
+    loansCount: loans.length,
+    dismissed: welcomeBannerDismissed,
+  });
 
   // Escenario C: Auto-actualizador in-app para paquetes .APK
   const [apkUpdateInfo, setApkUpdateInfo] = useState<AppVersionInfo | null>(null);
@@ -1326,11 +1356,100 @@ function MainApp({
             }}
           />
         ) : collectorTab === 'HOME' ? (
-          <TodayCollectionsView
-            {...collectionsViewProps}
-            viewMode="DASHBOARD"
-            onNavigateToRoute={() => openRoute()}
-          />
+          <View style={{ flex: 1 }}>
+            {showNewOfficeWelcomeBanner && (
+              <View
+                style={{
+                  marginHorizontal: 14,
+                  marginTop: 10,
+                  marginBottom: 2,
+                  padding: 14,
+                  borderRadius: 14,
+                  backgroundColor: '#ECFDF5',
+                  borderWidth: 1,
+                  borderColor: '#6EE7B7',
+                }}
+              >
+                <Text
+                  style={{
+                    fontFamily: FONT_FAMILY,
+                    fontSize: 13.5,
+                    fontWeight: '800',
+                    color: '#065F46',
+                  }}
+                >
+                  ¡Bienvenido a Kredia! Tu oficina está lista
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: FONT_FAMILY,
+                    fontSize: 12,
+                    color: '#047857',
+                    marginTop: 4,
+                    lineHeight: 17,
+                  }}
+                >
+                  Te recomendamos personalizar tu contraseña inicial y revisar tus rutas para comenzar a operar.
+                </Text>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 10,
+                  }}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => openOfficeConfig('RUTAS')}
+                    style={{
+                      backgroundColor: '#0D9488',
+                      paddingVertical: 7,
+                      paddingHorizontal: 12,
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: FONT_FAMILY,
+                        fontSize: 12,
+                        fontWeight: '800',
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      Configurar rutas y claves
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={dismissWelcomeBanner}
+                    style={{
+                      paddingVertical: 7,
+                      paddingHorizontal: 10,
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: FONT_FAMILY,
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: '#065F46',
+                      }}
+                    >
+                      Ocultar aviso
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+            <TodayCollectionsView
+              {...collectionsViewProps}
+              viewMode="DASHBOARD"
+              onNavigateToRoute={() => openRoute()}
+            />
+          </View>
         ) : collectorTab === 'RUTA' ? (
           <TodayCollectionsView
             key={`route-${routeInitialFilter}`}

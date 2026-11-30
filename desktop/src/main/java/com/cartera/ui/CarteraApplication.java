@@ -180,6 +180,7 @@ public final class CarteraApplication extends Application {
 
         dashboardView = new DashboardView(collectionsService, routeRepository, userRepository, this::navigateTo, this::selectGlobalRoute);
         dashboardView.setSettingRepository(settingRepository);
+        dashboardView.setCustomerRepository(customerRepository);
 
         todayCollectionsView = new TodayCollectionsView(
                 collectionsService,

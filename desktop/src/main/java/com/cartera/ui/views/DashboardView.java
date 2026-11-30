@@ -7,8 +7,11 @@ import com.cartera.infrastructure.persistence.entity.AppUserEntity;
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.entity.SystemSettingEntity;
 import com.cartera.infrastructure.persistence.repository.AppUserRepository;
+import com.cartera.infrastructure.persistence.repository.CustomerRepository;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
+import com.cartera.infrastructure.security.UserSession;
+import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -66,16 +69,27 @@ public class DashboardView extends VBox {
     private final Consumer<String> onNavigate;
     private final Consumer<String> onSelectRoute;
     private SystemSettingRepository settingRepository;
+    private CustomerRepository customerRepository;
 
     private static final String KEY_PRIVACY_MODE = "ui.privacy_mode";
+    private static final String KEY_WELCOME_DISMISSED = "onboarding.welcome_banner.dismissed";
     private boolean privacyMode = false;
+    private boolean welcomeDismissedLocal = false;
+    private final VBox welcomeBannerContainer = new VBox(8);
     private final ComboBox<CollectionPeriod> cmbPeriod = new ComboBox<>();
     private final Button btnPrivacyToggle = new Button("Ocultar montos");
+
+    public void setCustomerRepository(CustomerRepository customerRepository) {
+        this.customerRepository = customerRepository;
+    }
 
     public void setSettingRepository(SystemSettingRepository settingRepository) {
         this.settingRepository = settingRepository;
         if (settingRepository != null) {
             this.privacyMode = settingRepository.findById(KEY_PRIVACY_MODE)
+                    .map(s -> "true".equalsIgnoreCase(s.getSettingValue()))
+                    .orElse(false);
+            this.welcomeDismissedLocal = settingRepository.findById(KEY_WELCOME_DISMISSED)
                     .map(s -> "true".equalsIgnoreCase(s.getSettingValue()))
                     .orElse(false);
             updatePrivacyButtonAppearance();
@@ -273,7 +287,9 @@ public class DashboardView extends VBox {
                 createActionCard("04", "Patrimonio & Caja", "Movimientos de capital y flujo de efectivo", () -> navigate("Administrativo"))
         );
 
-        contentBox.getChildren().addAll(headerRow, heroCard, alertsContainer, pillars, multiRouteCard, lblActionsTitle, actionCards);
+        welcomeBannerContainer.setVisible(false);
+        welcomeBannerContainer.setManaged(false);
+        contentBox.getChildren().addAll(headerRow, welcomeBannerContainer, heroCard, alertsContainer, pillars, multiRouteCard, lblActionsTitle, actionCards);
 
         ScrollPane scrollPane = new ScrollPane(contentBox);
         scrollPane.setFitToWidth(true);
@@ -555,6 +571,9 @@ public class DashboardView extends VBox {
         lblDigital.setText(formatMoney(m.digitalBalance()));
         lblOverdue.setText(formatMoney(m.overdueAmount()));
 
+        // 2a. Banner opcional de bienvenida para oficinas recién creadas (solo ADMIN, 0 clientes, descartable)
+        refreshWelcomeBanner();
+
         // 2b. Alertas Operativas Accionables
         alertsContainer.getChildren().clear();
         BigDecimal overdue = m.overdueAmount() != null ? m.overdueAmount() : BigDecimal.ZERO;
@@ -657,5 +676,73 @@ public class DashboardView extends VBox {
             routeRows.setAll(rows);
             multiRouteTable.refresh();
         }
+    }
+
+    public static boolean shouldShowNewOfficeWelcomeBanner(boolean isAdmin, long customerCount, boolean dismissed) {
+        return isAdmin && customerCount == 0L && !dismissed;
+    }
+
+    private void refreshWelcomeBanner() {
+        boolean isAdmin = UserSessionContext.getSession().map(UserSession::isAdmin).orElse(false);
+        long customerCount = customerRepository != null ? customerRepository.count() : -1L;
+        boolean dismissed = welcomeDismissedLocal;
+        if (!dismissed && settingRepository != null) {
+            dismissed = settingRepository.findById(KEY_WELCOME_DISMISSED)
+                    .map(s -> "true".equalsIgnoreCase(s.getSettingValue()))
+                    .orElse(false);
+            welcomeDismissedLocal = dismissed;
+        }
+
+        boolean show = shouldShowNewOfficeWelcomeBanner(isAdmin, customerCount, dismissed);
+        welcomeBannerContainer.getChildren().clear();
+        welcomeBannerContainer.setVisible(show);
+        welcomeBannerContainer.setManaged(show);
+        if (!show) {
+            return;
+        }
+
+        VBox card = new VBox(10);
+        card.setPadding(new Insets(16, 18, 16, 18));
+        card.setStyle("-fx-background-color: #ecfdf5; -fx-border-color: #6ee7b7; -fx-border-width: 1; -fx-border-radius: 12; -fx-background-radius: 12;");
+
+        Label lblTitle = new Label("¡Bienvenido a Kredia! Tu oficina está lista para operar");
+        lblTitle.setStyle("-fx-text-fill: #065f46; -fx-font-size: 14px; -fx-font-weight: bold;");
+        lblTitle.setWrapText(true);
+
+        Label lblDesc = new Label("Para comenzar con seguridad, te recomendamos cambiar tu contraseña inicial de administrador y revisar tus rutas y cobradores. Puedes ocultar este aviso en cualquier momento.");
+        lblDesc.setStyle("-fx-text-fill: #047857; -fx-font-size: 12px;");
+        lblDesc.setWrapText(true);
+
+        Button btnGoConfig = UiLabels.keepFullText(new Button("Cambiar clave y configurar rutas"));
+        btnGoConfig.setStyle("-fx-background-color: #0d9488; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 12px; -fx-padding: 7 14; -fx-background-radius: 8; -fx-cursor: hand;");
+        btnGoConfig.setOnAction(e -> navigate("Configuración"));
+
+        Button btnFirstCustomer = UiLabels.keepFullText(new Button("Registrar primer cliente"));
+        btnFirstCustomer.getStyleClass().add("btn-secondary");
+        btnFirstCustomer.setOnAction(e -> navigate("Clientes"));
+
+        Button btnDismiss = UiLabels.keepFullText(new Button("Ocultar aviso"));
+        btnDismiss.setStyle("-fx-background-color: transparent; -fx-text-fill: #065f46; -fx-font-size: 12px; -fx-font-weight: bold; -fx-padding: 6 10; -fx-cursor: hand;");
+        btnDismiss.setOnAction(e -> dismissWelcomeBanner());
+
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnGoConfig, btnFirstCustomer, btnDismiss);
+        card.getChildren().addAll(lblTitle, lblDesc, actions);
+        welcomeBannerContainer.getChildren().add(card);
+    }
+
+    private void dismissWelcomeBanner() {
+        welcomeDismissedLocal = true;
+        if (settingRepository != null) {
+            try {
+                settingRepository.save(new SystemSettingEntity(
+                        KEY_WELCOME_DISMISSED,
+                        "true",
+                        java.time.Instant.now().toString()
+                ));
+            } catch (Exception ignored) {}
+        }
+        welcomeBannerContainer.getChildren().clear();
+        welcomeBannerContainer.setVisible(false);
+        welcomeBannerContainer.setManaged(false);
     }
 }
