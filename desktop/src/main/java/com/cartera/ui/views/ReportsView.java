@@ -12,6 +12,7 @@ import com.cartera.infrastructure.persistence.repository.LoanRepository;
 import com.cartera.infrastructure.persistence.repository.PaymentRepository;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.reports.application.ExcelReportExporter;
+import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -123,27 +124,26 @@ public class ReportsView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(14);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(4);
         Label title = new Label("Informes y Auditoría");
         title.getStyleClass().add("section-title");
         Label subtitle = new Label("Consolidado general de rentabilidad, colocación, exportación contable en Excel y auditoría");
         subtitle.getStyleClass().add("muted");
+        subtitle.setWrapText(true);
         titleBox.getChildren().addAll(title, subtitle);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
 
         // Segmented Control
         HBox segmentBar = new HBox(4);
         segmentBar.getStyleClass().add("segment-bar");
         segmentBar.setAlignment(Pos.CENTER);
 
-        btnTabReports = new Button("Métricas y Rentabilidad");
+        btnTabReports = UiLabels.keepFullText(new Button("Métricas y Rentabilidad"));
         btnTabReports.getStyleClass().addAll("segment-btn", "segment-btn-active");
         btnTabReports.setOnAction(e -> showSection("reports"));
 
-        btnTabAudit = new Button("Auditoría del Sistema");
+        btnTabAudit = UiLabels.keepFullText(new Button("Auditoría del Sistema"));
         btnTabAudit.getStyleClass().add("segment-btn");
         btnTabAudit.setOnAction(e -> showSection("audit"));
 
@@ -157,7 +157,8 @@ public class ReportsView extends VBox {
         btnRefresh.getStyleClass().add("btn-secondary");
         btnRefresh.setOnAction(e -> refresh());
 
-        top.getChildren().addAll(titleBox, segmentBar, btnExportExcel, btnRefresh);
+        FlowPane controls = UiLabels.actionFlow(10, 8, segmentBar, btnExportExcel, btnRefresh);
+        top.getChildren().addAll(titleBox, controls);
         getChildren().add(top);
     }
 

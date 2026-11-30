@@ -73,13 +73,10 @@ public class CreditHistoryView extends VBox {
         Label lblSearchPrompt = new Label("Ingrese Cédula, Documento (CE/NIT/PPT) o Nombre del Cliente:");
         lblSearchPrompt.setStyle("-fx-text-fill: #1e293b; -fx-font-size: 13px; -fx-font-weight: bold;");
 
-        HBox searchRow = new HBox(12);
-        searchRow.setAlignment(Pos.CENTER_LEFT);
-
         txtDocument = new TextField();
         txtDocument.setPromptText("Ej: 1098765432, CE12345 o Nombre...");
         txtDocument.getStyleClass().add("search-field");
-        txtDocument.setPrefWidth(290);
+        txtDocument.setPrefWidth(270);
         txtDocument.setOnAction(e -> handleSearch());
 
         Button btnSearch = new Button("Consultar Historial");
@@ -89,7 +86,7 @@ public class CreditHistoryView extends VBox {
         // Selector rápido opcional con clientes registrados
         cbCustomerSuggest = new ComboBox<>();
         cbCustomerSuggest.setPromptText("O seleccionar de la lista...");
-        cbCustomerSuggest.setPrefWidth(270);
+        cbCustomerSuggest.setPrefWidth(250);
         cbCustomerSuggest.setConverter(new javafx.util.StringConverter<>() {
             @Override
             public String toString(CustomerEntity c) {
@@ -113,7 +110,7 @@ public class CreditHistoryView extends VBox {
         btnClear.getStyleClass().add("btn-secondary");
         btnClear.setOnAction(e -> clearSearch());
 
-        searchRow.getChildren().addAll(txtDocument, btnSearch, cbCustomerSuggest, btnClear);
+        FlowPane searchRow = UiLabels.actionFlow(10, 8, txtDocument, btnSearch, cbCustomerSuggest, btnClear);
 
         // Chips de clientes rápidos (se cargan en refresh() post-login respetando rol)
         quickChipsPane = new FlowPane(8, 8);
@@ -482,7 +479,7 @@ public class CreditHistoryView extends VBox {
         TableColumn<LoanHistoryItem, LoanHistoryItem> colActions = new TableColumn<>("DETALLES");
         colActions.setCellValueFactory(d -> new SimpleObjectProperty<>(d.getValue()));
         colActions.setCellFactory(c -> new TableCell<>() {
-            private final Button btn = new Button("Ver Cuotas");
+            private final Button btn = UiLabels.keepFullText(new Button("Ver Cuotas"));
             {
                 btn.getStyleClass().add("btn-secondary");
                 btn.setStyle("-fx-font-size: 11px; -fx-padding: 4 10;");
@@ -503,7 +500,8 @@ public class CreditHistoryView extends VBox {
                 }
             }
         });
-        colActions.setPrefWidth(110);
+        colActions.setMinWidth(105);
+        colActions.setPrefWidth(115);
 
         table.getColumns().addAll(colId, colDate, colFreq, colPrincipal, colAgreed, colPaid, colBal, colStatus, colVerdict, colActions);
         table.setItems(FXCollections.observableArrayList(report.loans()));

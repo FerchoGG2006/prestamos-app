@@ -9,6 +9,7 @@ import com.cartera.infrastructure.persistence.entity.SystemSettingEntity;
 import com.cartera.infrastructure.persistence.repository.AppUserRepository;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
+import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -168,17 +169,20 @@ public class DashboardView extends VBox {
         formattedDate = formattedDate.substring(0, 1).toUpperCase() + formattedDate.substring(1);
         lblDate = new Label(formattedDate + " • Consolidado Administrativo de Operación");
         lblDate.setStyle("-fx-text-fill: #64748b; -fx-font-size: 13px;");
+        lblDate.setWrapText(true);
         headerBox.getChildren().addAll(title, lblDate);
         HBox.setHgrow(headerBox, Priority.ALWAYS);
 
-        Label lblPeriod = new Label("Período:");
+        Label lblPeriod = UiLabels.keepFullText(new Label("Período:"));
         lblPeriod.setStyle("-fx-text-fill: #475569; -fx-font-size: 11.5px; -fx-font-weight: bold;");
         cmbPeriod.getItems().setAll(CollectionPeriod.values());
         cmbPeriod.setValue(CollectionPeriod.TODAY);
         cmbPeriod.getStyleClass().add("search-field");
         cmbPeriod.setPrefWidth(145);
+        cmbPeriod.setMinWidth(130);
         cmbPeriod.setOnAction(e -> refresh());
 
+        UiLabels.keepFullText(btnPrivacyToggle);
         updatePrivacyButtonAppearance();
         btnPrivacyToggle.setTooltip(new Tooltip("Oculta o muestra los montos del panel cuando hay terceros mirando la pantalla"));
         btnPrivacyToggle.setOnAction(e -> {
@@ -392,7 +396,7 @@ public class DashboardView extends VBox {
                     setText(null);
                     setGraphic(null);
                 } else {
-                    Button btn = new Button("Supervisar");
+                    Button btn = UiLabels.keepFullText(new Button("Supervisar"));
                     btn.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #2563eb; -fx-border-color: #bfdbfe; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 11px; -fx-padding: 3 8; -fx-cursor: hand; -fx-font-weight: bold;");
                     btn.setOnAction(e -> {
                         if (onSelectRoute != null) {
@@ -404,7 +408,8 @@ public class DashboardView extends VBox {
                 }
             }
         });
-        colAction.setPrefWidth(100);
+        colAction.setMinWidth(105);
+        colAction.setPrefWidth(115);
 
         multiRouteTable.getColumns().addAll(colRoute, colCollector, colTarget, colCollected, colProgress, colActiveDebt, colAction);
         multiRouteTable.setItems(routeRows);
@@ -422,15 +427,18 @@ public class DashboardView extends VBox {
     private VBox createMetricCard(String label, Label valueLabel, String valueStyleClass, String subtext) {
         VBox card = new VBox(6);
         card.getStyleClass().add("metric-card");
+        card.setMinWidth(0);
         HBox.setHgrow(card, Priority.ALWAYS);
 
         Label lbl = new Label(label);
+        lbl.setWrapText(true);
         lbl.setStyle("-fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #64748b; -fx-letter-spacing: 0.3px;");
 
         valueLabel.getStyleClass().add(valueStyleClass);
         valueLabel.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
 
         Label lblSub = new Label(subtext);
+        lblSub.setWrapText(true);
         lblSub.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
 
         card.getChildren().addAll(lbl, valueLabel, lblSub);
@@ -564,9 +572,10 @@ public class DashboardView extends VBox {
             title.setStyle("-fx-text-fill: #DC2626; -fx-font-weight: bold;");
             Label desc = new Label("Existen cuotas vencidas que requieren gestión o cobro prioritario en las rutas.");
             desc.getStyleClass().add("alert-desc");
+            desc.setWrapText(true);
             textCol.getChildren().addAll(title, desc);
 
-            Button btnAction = new Button("Ver Cobros y Rutas →");
+            Button btnAction = UiLabels.keepFullText(new Button("Ver Cobros y Rutas →"));
             btnAction.setStyle("-fx-background-color: #DC2626; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 11px; -fx-background-radius: 6; -fx-padding: 6 12; -fx-cursor: hand;");
             btnAction.setOnAction(e -> navigate("Cobros y Rutas"));
 
@@ -586,9 +595,10 @@ public class DashboardView extends VBox {
             title.setStyle("-fx-text-fill: #D97706; -fx-font-weight: bold;");
             Label desc = new Label("Faltan " + remainingToCollect + " clientes por gestionar en la jornada activa.");
             desc.getStyleClass().add("alert-desc");
+            desc.setWrapText(true);
             textCol.getChildren().addAll(title, desc);
 
-            Button btnAction = new Button("Supervisar Ruta →");
+            Button btnAction = UiLabels.keepFullText(new Button("Supervisar Ruta →"));
             btnAction.setStyle("-fx-background-color: #D97706; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 11px; -fx-background-radius: 6; -fx-padding: 6 12; -fx-cursor: hand;");
             btnAction.setOnAction(e -> navigate("Cobros y Rutas"));
 

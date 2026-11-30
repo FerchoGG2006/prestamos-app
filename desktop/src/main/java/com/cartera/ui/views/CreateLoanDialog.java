@@ -23,6 +23,7 @@ import com.cartera.loans.domain.LoanCalculator;
 import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.receipts.application.OfficialReceiptService.OfficialReceiptModel;
 import com.cartera.ui.util.CurrencyInputUtil;
+import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -455,6 +456,7 @@ public class CreateLoanDialog extends Stage {
         actions.getChildren().addAll(spacer, btnCancel, btnSaveAndNext, btnDisburse);
 
         root.getChildren().addAll(header, body, lblFeedback, actions);
+        UiLabels.ensureReadableButtons(root);
 
         ScrollPane outerScroll = new ScrollPane(root);
         outerScroll.setFitToWidth(true);
@@ -483,8 +485,6 @@ public class CreateLoanDialog extends Stage {
         cartHeader.getChildren().addAll(lblCartTitle, sp, btnPhoto);
 
         // Fila de marcado rápido
-        HBox quickRow = new HBox(8);
-        quickRow.setAlignment(Pos.CENTER_LEFT);
         Label lblQuick = new Label("Marcar primeras:");
         lblQuick.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px; -fx-font-weight: bold;");
         txtQuickPaidCount.setPrefWidth(55);
@@ -503,7 +503,7 @@ public class CreateLoanDialog extends Stage {
         btnNone.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #334155; -fx-font-weight: bold; -fx-font-size: 11px; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
         btnNone.setOnAction(e -> markAllPaid(false));
 
-        quickRow.getChildren().addAll(lblQuick, txtQuickPaidCount, btnApplyQuick, btnAll, btnNone);
+        FlowPane quickRow = UiLabels.actionFlow(8, 6, lblQuick, txtQuickPaidCount, btnApplyQuick, btnAll, btnNone);
 
         // Bloque "Día de pago" para anclar cuotas de cartulina migrada (Semanal: Lun-Sáb + Fecha; otras: Hoy/Mañana + Fecha)
         boxMigrationPayday.setStyle("-fx-background-color: #f8fafc; -fx-border-color: #cbd5e1; -fx-border-radius: 8; -fx-background-radius: 8; -fx-padding: 8 10;");

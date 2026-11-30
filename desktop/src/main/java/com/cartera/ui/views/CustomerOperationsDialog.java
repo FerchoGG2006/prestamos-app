@@ -24,6 +24,7 @@ import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextInputDialog;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
@@ -252,9 +253,9 @@ public class CustomerOperationsDialog extends Stage {
             Desktop.getDesktop().open(attachments.openPath(selected.getId()).toFile());
         }));
 
-        HBox fileActions = new HBox(8, attach, open);
+        FlowPane fileActions = UiLabels.actionFlow(8, 8, attach, open);
         if (UserSessionContext.canCurrentUserReverseOrCancel()) {
-            Button btnDeleteFile = new Button("Eliminar seleccionado");
+            Button btnDeleteFile = UiLabels.keepFullText(new Button("Eliminar seleccionado"));
             btnDeleteFile.setStyle("-fx-background-color: #fee2e2; -fx-text-fill: #dc2626; -fx-border-color: #fca5a5; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-weight: bold; -fx-cursor: hand;");
             btnDeleteFile.setOnAction(e -> run(() -> {
                 var selected = files.getSelectionModel().getSelectedItem();
@@ -292,6 +293,7 @@ public class CustomerOperationsDialog extends Stage {
         close.getStyleClass().add("btn-secondary");
         close.setOnAction(e -> close());
         root.getChildren().addAll(tabs, close);
+        UiLabels.ensureReadableButtons(root);
 
         refresh.run();
         refreshFiles.run();

@@ -11,6 +11,7 @@ import com.cartera.payments.application.RecordPaymentUseCase.RecordPaymentComman
 import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.receipts.application.OfficialReceiptService.OfficialReceiptModel;
 import com.cartera.ui.util.CurrencyInputUtil;
+import com.cartera.ui.util.UiLabels;
 import com.cartera.ui.util.WhatsAppReceiptUtil;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -106,22 +107,22 @@ public class PaymentDialog {
         txtAmount.setStyle("-fx-background-color: #ffffff; -fx-text-fill: #0f172a; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-background-radius: 6; -fx-padding: 10; -fx-font-size: 16px; -fx-font-weight: bold;");
 
         // Botones de atajo (con tope en el saldo real del crédito)
-        HBox shortcuts = new HBox(8);
-        Button btnExact = new Button("Cuota (" + CURRENCY.format(suggestedAmount) + ")");
+        FlowPane shortcuts = UiLabels.actionFlow(8, 8);
+        Button btnExact = UiLabels.keepFullText(new Button("Cuota (" + CURRENCY.format(suggestedAmount) + ")"));
         btnExact.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #334155; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand;");
         btnExact.setOnAction(e -> txtAmount.setText(suggestedAmount.toPlainString()));
         shortcuts.getChildren().add(btnExact);
 
         BigDecimal twoInstallments = suggestedAmount.multiply(BigDecimal.valueOf(2)).min(loanBalance);
         if (twoInstallments.compareTo(suggestedAmount) > 0) {
-            Button btnTwo = new Button("2 Cuotas (" + CURRENCY.format(twoInstallments) + ")");
+            Button btnTwo = UiLabels.keepFullText(new Button("2 Cuotas (" + CURRENCY.format(twoInstallments) + ")"));
             btnTwo.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #334155; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand;");
             btnTwo.setOnAction(e -> txtAmount.setText(twoInstallments.toPlainString()));
             shortcuts.getChildren().add(btnTwo);
         }
 
         if (loanBalance.compareTo(twoInstallments) > 0 || (loanBalance.compareTo(suggestedAmount) > 0 && twoInstallments.compareTo(suggestedAmount) <= 0)) {
-            Button btnFull = new Button("Saldo Total (" + CURRENCY.format(loanBalance) + ")");
+            Button btnFull = UiLabels.keepFullText(new Button("Saldo Total (" + CURRENCY.format(loanBalance) + ")"));
             btnFull.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #1d4ed8; -fx-border-color: #bfdbfe; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-weight: bold;");
             btnFull.setOnAction(e -> txtAmount.setText(loanBalance.toPlainString()));
             shortcuts.getChildren().add(btnFull);
@@ -280,6 +281,7 @@ public class PaymentDialog {
         actions.getChildren().addAll(btnCancel, btnConfirm);
 
         root.getChildren().addAll(title, infoCard, lblAmount, txtAmount, shortcuts, lblMethod, cmbMethod, chkSendWhatsApp, lblFeedback, actions);
+        UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         var theme = PaymentDialog.class.getResource("/ui/theme.css");

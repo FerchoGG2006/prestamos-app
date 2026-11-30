@@ -8,6 +8,7 @@ import com.cartera.payments.application.RecordPaymentUseCase;
 import com.cartera.sync.application.MobileSyncProcessorService;
 import com.cartera.sync.application.MobileSyncProcessorService.SyncImportResult;
 import com.cartera.sync.infrastructure.LanSyncServerService;
+import com.cartera.ui.util.UiLabels;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Insets;
@@ -126,9 +127,6 @@ public class ImportMobileSyncDialog extends Stage {
         VBox lanCard = buildLanBannerCard();
 
         // 2. Barra de Exportación e Importación de Datos
-        HBox fileBar = new HBox(10);
-        fileBar.setAlignment(Pos.CENTER_LEFT);
-
         btnExportRoute = new Button("Exportar Ruta (.json)");
         btnExportRoute.setStyle("-fx-background-color: #2563eb; -fx-text-fill: white; -fx-background-radius: 8; -fx-font-weight: bold; -fx-padding: 8 14; -fx-cursor: hand;");
         btnExportRoute.setOnAction(e -> exportRouteToFile());
@@ -139,7 +137,7 @@ public class ImportMobileSyncDialog extends Stage {
 
         Label lblOr = new Label("o pega el JSON recibido del cobrador:");
         lblOr.setStyle("-fx-text-fill: #64748b; -fx-font-size: 12px;");
-        fileBar.getChildren().addAll(btnExportRoute, btnPickFile, lblOr);
+        FlowPane fileBar = UiLabels.actionFlow(10, 8, btnExportRoute, btnPickFile, lblOr);
 
         // TextArea (solo para pegar/importar paquete del cobrador)
         txtJson.setPromptText("Pega aquí el paquete JSON de cobros enviado desde el celular...");
@@ -169,6 +167,7 @@ public class ImportMobileSyncDialog extends Stage {
         actions.getChildren().addAll(btnCancel, btnProcess);
 
         root.getChildren().addAll(header, routeRow, lanCard, fileBar, txtJson, progressBar, lblStatus, actions);
+        UiLabels.ensureReadableButtons(root);
         Scene scene = new Scene(root);
         try {
             var cssUrl = getClass().getResource("/ui/theme.css");

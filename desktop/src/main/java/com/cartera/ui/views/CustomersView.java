@@ -205,27 +205,26 @@ public class CustomersView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(16);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(4);
         Label title = new Label("Clientes y Créditos");
         title.getStyleClass().add("section-title");
         Label subtitle = new Label("Directorio de clientes, cartera activa y seguimiento de créditos");
         subtitle.getStyleClass().add("muted");
+        subtitle.setWrapText(true);
         titleBox.getChildren().addAll(title, subtitle);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
 
         // Segmented Control
         segmentBar = new HBox(4);
         segmentBar.getStyleClass().add("segment-bar");
         segmentBar.setAlignment(Pos.CENTER);
 
-        btnTabCustomers = new Button("Ficha de Clientes y Créditos");
+        btnTabCustomers = UiLabels.keepFullText(new Button("Ficha de Clientes y Créditos"));
         btnTabCustomers.getStyleClass().addAll("segment-btn", "segment-btn-active");
         btnTabCustomers.setOnAction(e -> showSection("customers"));
 
-        btnTabLoans = new Button("Cartera Global de Préstamos");
+        btnTabLoans = UiLabels.keepFullText(new Button("Cartera Global de Préstamos"));
         btnTabLoans.getStyleClass().add("segment-btn");
         btnTabLoans.setOnAction(e -> showSection("loans"));
 
@@ -259,7 +258,9 @@ public class CustomersView extends VBox {
                 showAlert(Alert.AlertType.ERROR, ex.getMessage());
             }
         });
-        top.getChildren().addAll(titleBox, segmentBar, btnNewCustomer, alerts, btnRefresh);
+
+        FlowPane controls = UiLabels.actionFlow(10, 8, segmentBar, btnNewCustomer, alerts, btnRefresh);
+        top.getChildren().addAll(titleBox, controls);
         getChildren().add(top);
     }
 
@@ -614,10 +615,6 @@ public class CustomersView extends VBox {
             creditCard.getChildren().add(noLoan);
 
             if (allowNewLoans) {
-                HBox fixedDateBar = new HBox(8);
-                fixedDateBar.setAlignment(Pos.CENTER_LEFT);
-                fixedDateBar.setStyle("-fx-background-color: #eff6ff; -fx-padding: 6 10; -fx-background-radius: 8; -fx-border-color: #bfdbfe; -fx-border-radius: 8;");
-
                 Label lblFixedLabel = new Label("Fecha Fija:");
                 lblFixedLabel.setStyle("-fx-text-fill: #1d4ed8; -fx-font-size: 11px; -fx-font-weight: bold;");
 
@@ -637,14 +634,12 @@ public class CustomersView extends VBox {
                 btnPill30.setStyle("-fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 6; -fx-background-color: #dbeafe; -fx-text-fill: #1e40af; -fx-background-radius: 4; -fx-cursor: hand;");
                 btnPill30.setOnAction(e -> dpFixed.setValue(LocalDate.now().plusDays(30)));
 
-                Region spFixed = new Region();
-                HBox.setHgrow(spFixed, Priority.ALWAYS);
-
                 Button btnApplyFixed = new Button("Crear Préstamo");
                 btnApplyFixed.setStyle("-fx-background-color: #2563eb; -fx-text-fill: white; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 4 10; -fx-background-radius: 6; -fx-cursor: hand;");
                 btnApplyFixed.setOnAction(e -> openNewLoanDialog(c, "FECHA FIJA", dpFixed.getValue() != null ? dpFixed.getValue() : LocalDate.now().plusDays(15)));
 
-                fixedDateBar.getChildren().addAll(lblFixedLabel, dpFixed, btnPill7, btnPill15, btnPill30, spFixed, btnApplyFixed);
+                FlowPane fixedDateBar = UiLabels.actionFlow(6, 6, lblFixedLabel, dpFixed, btnPill7, btnPill15, btnPill30, btnApplyFixed);
+                fixedDateBar.setStyle("-fx-background-color: #eff6ff; -fx-padding: 6 10; -fx-background-radius: 8; -fx-border-color: #bfdbfe; -fx-border-radius: 8;");
                 creditCard.getChildren().add(fixedDateBar);
             }
         }
@@ -751,6 +746,7 @@ public class CustomersView extends VBox {
             }
         }
 
+        UiLabels.ensureReadableButtons(actionBar);
         detailCard.getChildren().addAll(header, contactBox, creditCard, actionBar);
     }
 
@@ -1308,7 +1304,7 @@ public class CustomersView extends VBox {
                     } else {
                         List<PaymentEntity> validPayments = installmentValidPayments.get(inst.getId());
                         if (validPayments != null && !validPayments.isEmpty()) {
-                            Button btnRev = new Button(validPayments.size() > 1 ? "Anular (" + validPayments.size() + ")" : "Anular Pago");
+                            Button btnRev = UiLabels.keepFullText(new Button(validPayments.size() > 1 ? "Anular (" + validPayments.size() + ")" : "Anular Pago"));
                             btnRev.setStyle("-fx-background-color: #fee2e2; -fx-text-fill: #dc2626; -fx-border-color: #fca5a5; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                             btnRev.setOnAction(e -> {
                                 String targetPayId;
@@ -1364,7 +1360,8 @@ public class CustomersView extends VBox {
                     }
                 }
             });
-            colRev.setPrefWidth(115);
+            colRev.setMinWidth(115);
+            colRev.setPrefWidth(125);
             tableInst.getColumns().add(colRev);
         }
 

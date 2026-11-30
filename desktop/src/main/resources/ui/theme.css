@@ -102,14 +102,14 @@
 /* Barra Superior */
 .top-bar {
     -fx-background-color: #ffffff;
-    -fx-padding: 20 32;
+    -fx-padding: 16 24;
     -fx-border-color: transparent transparent #e2e8f0 transparent;
     -fx-border-width: 0 0 1 0;
 }
 
 .page-title {
     -fx-text-fill: #0f172a;
-    -fx-font-size: 24px;
+    -fx-font-size: 21px;
     -fx-font-weight: 800;
 }
 
@@ -133,9 +133,8 @@
 /* Tarjetas de Métricas */
 .metric-card {
     -fx-background-color: #ffffff;
-    -fx-background-radius: 18;
-    -fx-padding: 22 24;
-    -fx-pref-width: 230;
+    -fx-background-radius: 16;
+    -fx-padding: 16 18;
     -fx-border-color: #e2e8f0;
     -fx-border-radius: 12;
     -fx-border-width: 1;
@@ -844,6 +843,7 @@
     -fx-text-fill: #64748b;
     -fx-font-size: 11px;
     -fx-font-weight: bold;
+    -fx-wrap-text: true;
 }
 
 .card-title {

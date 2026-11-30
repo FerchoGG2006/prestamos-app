@@ -152,16 +152,15 @@ public class LoansView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(16);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(4);
         Label title = new Label("Créditos Otorgados");
         title.getStyleClass().add("section-title");
         Label subtitle = new Label("Listado de contratos, renovaciones y control de anulación auditada");
         subtitle.getStyleClass().add("muted");
+        subtitle.setWrapText(true);
         titleBox.getChildren().addAll(title, subtitle);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
 
         Button btnNewLoan = new Button("+ Otorgar Crédito");
         btnNewLoan.getStyleClass().add("btn-primary");
@@ -198,21 +197,19 @@ public class LoansView extends VBox {
         btnRefresh.getStyleClass().add("btn-secondary");
         btnRefresh.setOnAction(e -> refresh());
 
-        top.getChildren().addAll(titleBox, btnMigrate, btnNewLoan, btnRefresh);
+        FlowPane controls = UiLabels.actionFlow(8, 8, btnMigrate, btnNewLoan, btnRefresh);
+        top.getChildren().addAll(titleBox, controls);
         getChildren().add(top);
     }
 
     private void buildFilterBar() {
-        HBox filterBar = new HBox(10);
-        filterBar.setAlignment(Pos.CENTER_LEFT);
-
         searchField = new TextField();
         searchField.setPromptText("Buscar por cliente, código de contrato o ruta...");
         searchField.getStyleClass().add("search-field");
-        searchField.setPrefWidth(320);
+        searchField.setPrefWidth(300);
         searchField.textProperty().addListener((obs, old, val) -> applyFilters());
 
-        Label lblSt = new Label("Estado:");
+        Label lblSt = UiLabels.keepFullText(new Label("Estado:"));
         lblSt.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px; -fx-font-weight: bold;");
 
         cmbStatusFilter = new ComboBox<>();
@@ -222,7 +219,9 @@ public class LoansView extends VBox {
         cmbStatusFilter.setPrefWidth(150);
         cmbStatusFilter.valueProperty().addListener((obs, old, val) -> applyFilters());
 
-        filterBar.getChildren().addAll(searchField, lblSt, cmbStatusFilter);
+        HBox statusGroup = new HBox(6, lblSt, cmbStatusFilter);
+        statusGroup.setAlignment(Pos.CENTER_LEFT);
+        FlowPane filterBar = UiLabels.actionFlow(10, 8, searchField, statusGroup);
         getChildren().add(filterBar);
     }
 
@@ -466,14 +465,14 @@ public class LoansView extends VBox {
                     box.setAlignment(Pos.CENTER_LEFT);
 
                     if (installmentRepository != null) {
-                        Button btnPlan = new Button("Ver Cuotas");
+                        Button btnPlan = UiLabels.keepFullText(new Button("Ver Cuotas"));
                         btnPlan.setStyle("-fx-background-color: #f8fafc; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-text-fill: #334155; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
                         btnPlan.setOnAction(e -> showLoanInstallmentsModal(l));
                         box.getChildren().add(btnPlan);
                     }
 
                     if ("ACTIVO".equalsIgnoreCase(l.getStatus())) {
-                        Button btnRenew = new Button("Renovar");
+                        Button btnRenew = UiLabels.keepFullText(new Button("Renovar"));
                         btnRenew.setStyle("-fx-background-color: #ffffff; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-text-fill: #334155; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
                         btnRenew.setOnAction(e -> {
                             if (renewLoanUseCase != null) {
@@ -488,7 +487,7 @@ public class LoansView extends VBox {
 
                         // Solo ADMIN y SUPERVISOR ven el botón de Anular Crédito
                         if (cancelLoanUseCase != null && UserSessionContext.canCurrentUserReverseOrCancel()) {
-                            Button btnCancelLoan = new Button("Anular");
+                            Button btnCancelLoan = UiLabels.keepFullText(new Button("Anular"));
                             btnCancelLoan.setStyle("-fx-background-color: #fef2f2; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-text-fill: #dc2626; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
                             btnCancelLoan.setOnAction(e -> promptAndCancelLoan(l));
                             box.getChildren().add(btnCancelLoan);
@@ -499,7 +498,8 @@ public class LoansView extends VBox {
                 }
             }
         });
-        colAction.setPrefWidth(220);
+        colAction.setMinWidth(235);
+        colAction.setPrefWidth(250);
 
         table.getColumns().addAll(colCustomer, colPrincipal, colTotal, colTerms, colDate, colStatus, colAction);
         filteredLoans = new FilteredList<>(loansList, p -> true);

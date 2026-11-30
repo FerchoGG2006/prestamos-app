@@ -4,6 +4,7 @@ import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.receipts.application.OfficialReceiptService.DetailRow;
 import com.cartera.receipts.application.OfficialReceiptService.OfficialReceiptModel;
 import com.cartera.ui.util.OfficialReceiptPdfGenerator;
+import com.cartera.ui.util.UiLabels;
 import com.cartera.ui.util.WhatsAppReceiptUtil;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -271,9 +272,6 @@ public class ReceiptDialog extends Stage {
             }
         });
 
-        HBox secondaryActions = new HBox(8);
-        secondaryActions.setAlignment(Pos.CENTER);
-
         Button btnPdf = new Button("Descargar PDF");
         btnPdf.setStyle("-fx-background-color: #0f172a; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 12px; -fx-padding: 8 12; -fx-background-radius: 8; -fx-cursor: hand;");
         btnPdf.setOnAction(e -> handleDownloadPdf());
@@ -297,7 +295,8 @@ public class ReceiptDialog extends Stage {
         btnClose.getStyleClass().add("btn-secondary");
         btnClose.setOnAction(e -> close());
 
-        secondaryActions.getChildren().addAll(btnPdf, btnPrint, btnCopy, btnClose);
+        FlowPane secondaryActions = UiLabels.actionFlow(8, 8, btnPdf, btnPrint, btnCopy, btnClose);
+        secondaryActions.setAlignment(Pos.CENTER);
 
         ScrollPane scroll = new ScrollPane(outerShell);
         scroll.setFitToWidth(true);
@@ -306,6 +305,7 @@ public class ReceiptDialog extends Stage {
         scroll.setPrefViewportHeight(470);
 
         root.getChildren().addAll(scroll, lblFeedback, btnWhatsApp, secondaryActions);
+        UiLabels.ensureReadableButtons(root);
 
         var scene = new Scene(root);
         var css = getClass().getResource("/ui/theme.css");

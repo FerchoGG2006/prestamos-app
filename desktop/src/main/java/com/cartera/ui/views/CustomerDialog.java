@@ -274,6 +274,7 @@ public class CustomerDialog extends Stage {
         actions.getChildren().addAll(spacer, btnCancel, btnSave);
 
         root.getChildren().addAll(header, sec1, grid, chkDisburseNow, boxLoanSection, lblFeedback, actions);
+        com.cartera.ui.util.UiLabels.ensureReadableButtons(root);
 
         ScrollPane scroll = new ScrollPane(root);
         scroll.setFitToWidth(true);

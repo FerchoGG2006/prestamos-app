@@ -175,6 +175,7 @@ public class RouteExpenseDialog {
                 lblFeedback,
                 actions
         );
+        com.cartera.ui.util.UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         try {

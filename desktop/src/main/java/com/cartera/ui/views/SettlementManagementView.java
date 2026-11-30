@@ -172,22 +172,30 @@ public class SettlementManagementView extends VBox {
     private Button btnCardAddExpense;
 
     private void buildHeader() {
-        HBox top = new HBox(16);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(4);
         Label title = new Label("Liquidación y Arqueo Diario de Rutas");
         title.getStyleClass().add("section-title");
         Label subtitle = new Label("Supervisión contable, deducción de gastos operativos y cuadre de efectivo por cobrador");
         subtitle.getStyleClass().add("muted");
+        subtitle.setWrapText(true);
         titleBox.getChildren().addAll(title, subtitle);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
+
+        Label lblFecha = new Label("Fecha:");
+        lblFecha.setStyle("-fx-text-fill: #334155; -fx-font-size: 12px; -fx-font-weight: bold;");
 
         dpDate.getStyleClass().add("search-field");
+        dpDate.setPrefWidth(145);
+        dpDate.setMinWidth(135);
         dpDate.valueProperty().addListener((obs, old, val) -> refresh());
 
+        Label lblCobrador = new Label("Cobrador:");
+        lblCobrador.setStyle("-fx-text-fill: #334155; -fx-font-size: 12px; -fx-font-weight: bold;");
+
         cmbCollector.getStyleClass().add("search-field");
-        cmbCollector.setPrefWidth(220);
+        cmbCollector.setPrefWidth(210);
+        cmbCollector.setMinWidth(160);
         cmbCollector.valueProperty().addListener((obs, old, val) -> {
             if (!loadingCollectors) {
                 refreshInternal();
@@ -202,7 +210,13 @@ public class SettlementManagementView extends VBox {
         btnRefresh.getStyleClass().add("btn-secondary");
         btnRefresh.setOnAction(e -> refresh());
 
-        top.getChildren().addAll(titleBox, new Label("Fecha:"), dpDate, new Label("Cobrador:"), cmbCollector, btnHeaderAddExpense, btnRefresh);
+        HBox dateGroup = new HBox(6, UiLabels.keepFullText(lblFecha), dpDate);
+        dateGroup.setAlignment(Pos.CENTER_LEFT);
+        HBox collectorGroup = new HBox(6, UiLabels.keepFullText(lblCobrador), cmbCollector);
+        collectorGroup.setAlignment(Pos.CENTER_LEFT);
+
+        FlowPane controls = UiLabels.actionFlow(10, 8, dateGroup, collectorGroup, btnHeaderAddExpense, btnRefresh);
+        top.getChildren().addAll(titleBox, controls);
         getChildren().add(top);
     }
 
@@ -210,7 +224,8 @@ public class SettlementManagementView extends VBox {
 
     private void buildMetrics() {
         VBox metricsWrapper = new VBox(12);
-        HBox metrics = new HBox(14);
+        HBox row1 = new HBox(12);
+        HBox row2 = new HBox(12);
 
         lblCollected.getStyleClass().add("metric-value-green");
         lblCollectedPlusBase.setStyle("-fx-font-size: 20px; -fx-font-weight: bold; -fx-text-fill: #15803d;");
@@ -220,13 +235,17 @@ public class SettlementManagementView extends VBox {
 
         VBox card1 = createMetricCard("1. Cobrado Hoy", lblCollected, "Suma bruta de cuotas cobradas");
         lblPaymentBreakdown.setStyle("-fx-font-size: 11px; -fx-text-fill: #64748b;");
+        lblPaymentBreakdown.setWrapText(true);
         card1.getChildren().add(lblPaymentBreakdown);
 
         VBox cardBase = new VBox(6);
         cardBase.getStyleClass().add("metric-card");
+        cardBase.setMinWidth(0);
+        cardBase.setMaxWidth(Double.MAX_VALUE);
         cardBase.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #bfdbfe; -fx-border-radius: 12; -fx-background-radius: 12;");
         Label lblBaseTitle = new Label("2. (+) Base de Inicio (Ruta)");
         lblBaseTitle.getStyleClass().add("metric-title");
+        lblBaseTitle.setWrapText(true);
         lblBaseTitle.setStyle("-fx-text-fill: #1d4ed8; -fx-font-weight: bold;");
         txtOpeningBase.getStyleClass().add("search-field");
         txtOpeningBase.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #1e3a8a;");
@@ -246,14 +265,14 @@ public class SettlementManagementView extends VBox {
                 persistCurrentOpeningBaseOverride();
             }
         });
-        Hyperlink lnkResetBase = new Hyperlink("Restaurar automático");
-        lnkResetBase.setStyle("-fx-font-size: 10.5px; -fx-text-fill: #2563eb; -fx-padding: 0;");
+        Hyperlink lnkResetBase = UiLabels.keepFullText(new Hyperlink("Restaurar automático"));
+        lnkResetBase.setStyle("-fx-font-size: 11px; -fx-text-fill: #2563eb; -fx-padding: 0;");
         lnkResetBase.setOnAction(e -> restoreAutomaticOpeningBase());
-        HBox baseSubRow = new HBox(8);
-        baseSubRow.setAlignment(Pos.CENTER_LEFT);
         Label lblBaseSub = new Label("Efectivo entregado al iniciar la ruta");
+        lblBaseSub.setWrapText(true);
         lblBaseSub.setStyle("-fx-text-fill: #1e40af; -fx-font-size: 11px;");
-        baseSubRow.getChildren().addAll(lblBaseSub, lnkResetBase);
+        FlowPane baseSubRow = new FlowPane(8, 2, lblBaseSub, lnkResetBase);
+        baseSubRow.setAlignment(Pos.CENTER_LEFT);
         cardBase.getChildren().addAll(lblBaseTitle, txtOpeningBase, baseSubRow);
 
         VBox cardPlusBase = createMetricCard("3. (=) Cobrado Hoy + Base", lblCollectedPlusBase, "Efectivo cobrado + Base de inicio");
@@ -263,40 +282,53 @@ public class SettlementManagementView extends VBox {
 
         VBox cardDisbursed = new VBox(6);
         cardDisbursed.getStyleClass().add("metric-card");
+        cardDisbursed.setMinWidth(0);
+        cardDisbursed.setMaxWidth(Double.MAX_VALUE);
         cardDisbursed.setStyle("-fx-background-color: #fdf4ff; -fx-border-color: #f0abfc; -fx-border-radius: 12; -fx-background-radius: 12;");
         Label lblDisbTitle = new Label("5. (-) Salidas / Desembolsos");
         lblDisbTitle.getStyleClass().add("metric-title");
+        lblDisbTitle.setWrapText(true);
         lblDisbTitle.setStyle("-fx-text-fill: #86198f; -fx-font-weight: bold;");
         lblDisbursedSub.setStyle("-fx-text-fill: #701a75; -fx-font-size: 11px;");
         lblDisbursedSub.setWrapText(true);
         cardDisbursed.getChildren().addAll(lblDisbTitle, lblDisbursedToday, lblDisbursedSub);
+
+        cardNetExpected = new VBox(6);
+        cardNetExpected.getStyleClass().add("metric-card");
+        cardNetExpected.setMinWidth(0);
+        cardNetExpected.setMaxWidth(Double.MAX_VALUE);
+        cardNetExpected.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #93c5fd; -fx-border-radius: 12; -fx-background-radius: 12;");
+        Label lblNetTitle = new Label("6. (=) Efectivo Neto a Rendir a Oficina");
+        lblNetTitle.getStyleClass().add("metric-title");
+        lblNetTitle.setWrapText(true);
+        lblNetTitle.setStyle("-fx-text-fill: #1d4ed8; -fx-font-weight: bold;");
+        lblNetSubtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
+        lblNetSubtitle.setWrapText(true);
+        cardNetExpected.getChildren().addAll(lblNetTitle, lblNetExpected, lblNetSubtitle);
 
         HBox.setHgrow(card1, Priority.ALWAYS);
         HBox.setHgrow(cardBase, Priority.ALWAYS);
         HBox.setHgrow(cardPlusBase, Priority.ALWAYS);
         HBox.setHgrow(cardExpenses, Priority.ALWAYS);
         HBox.setHgrow(cardDisbursed, Priority.ALWAYS);
-        metrics.getChildren().addAll(card1, cardBase, cardPlusBase, cardExpenses, cardDisbursed);
+        HBox.setHgrow(cardNetExpected, Priority.ALWAYS);
+        row1.getChildren().addAll(card1, cardBase, cardPlusBase);
+        row2.getChildren().addAll(cardExpenses, cardDisbursed, cardNetExpected);
 
-        cardNetExpected = new VBox(6);
-        cardNetExpected.getStyleClass().add("metric-card");
-        cardNetExpected.setStyle("-fx-background-color: #eff6ff; -fx-border-color: #93c5fd; -fx-border-radius: 12; -fx-background-radius: 12;");
-        Label lblNetTitle = new Label("6. (=) Efectivo Neto a Rendir a Oficina");
-        lblNetTitle.getStyleClass().add("metric-title");
-        lblNetSubtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
-        lblNetSubtitle.setWrapText(true);
-        cardNetExpected.getChildren().addAll(lblNetTitle, lblNetExpected, lblNetSubtitle);
-
-        metricsWrapper.getChildren().addAll(metrics, cardNetExpected);
+        metricsWrapper.getChildren().addAll(row1, row2);
         scrollableContent.getChildren().add(metricsWrapper);
     }
 
     private VBox createMetricCard(String title, Label valueLabel, String subtitle) {
         VBox card = new VBox(6);
         card.getStyleClass().add("metric-card");
+        card.setMinWidth(0);
+        card.setMaxWidth(Double.MAX_VALUE);
         Label lblTitle = new Label(title);
         lblTitle.getStyleClass().add("metric-title");
+        lblTitle.setWrapText(true);
         Label lblSub = new Label(subtitle);
+        lblSub.setWrapText(true);
         lblSub.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
         card.getChildren().addAll(lblTitle, valueLabel, lblSub);
         return card;
@@ -343,18 +375,19 @@ public class SettlementManagementView extends VBox {
         lblFeedback.setVisible(false);
         lblFeedback.setManaged(false);
 
-        HBox actionBox = new HBox(12);
+        FlowPane actionBox = UiLabels.actionFlow(10, 8);
         actionBox.setAlignment(Pos.CENTER_RIGHT);
 
-        Button btnCopyWhatsAppReport = new Button("Copiar Resumen");
+        Button btnCopyWhatsAppReport = UiLabels.keepFullText(new Button("Copiar Resumen"));
         btnCopyWhatsAppReport.getStyleClass().add("btn-secondary");
         btnCopyWhatsAppReport.setStyle("-fx-font-size: 13px; -fx-padding: 8 14;");
         btnCopyWhatsAppReport.setOnAction(e -> copyCuadreWhatsAppReport(false));
 
-        Button btnSendWhatsAppReport = new Button("Enviar por WhatsApp");
+        Button btnSendWhatsAppReport = UiLabels.keepFullText(new Button("Enviar por WhatsApp"));
         btnSendWhatsAppReport.setStyle("-fx-background-color: #16a34a; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 13px; -fx-padding: 8 16; -fx-background-radius: 8; -fx-cursor: hand;");
         btnSendWhatsAppReport.setOnAction(e -> copyCuadreWhatsAppReport(true));
 
+        UiLabels.keepFullText(btnCloseSettlement);
         btnCloseSettlement.getStyleClass().add("btn-primary");
         btnCloseSettlement.setStyle("-fx-font-size: 13px; -fx-padding: 8 18;");
         btnCloseSettlement.setOnAction(e -> doCloseSettlement());
@@ -1271,10 +1304,11 @@ public class SettlementManagementView extends VBox {
         btnClose.getStyleClass().add("btn-secondary");
         btnClose.setOnAction(e -> dialog.close());
 
-        HBox actions = new HBox(10, btnCopy, btnSendWa, btnClose);
+        FlowPane actions = UiLabels.actionFlow(10, 8, btnCopy, btnSendWa, btnClose);
         actions.setAlignment(Pos.CENTER_RIGHT);
 
         root.getChildren().addAll(title, card, actions);
+        UiLabels.ensureReadableButtons(root);
         Scene scene = new Scene(root);
         try {
             scene.getStylesheets().add(getClass().getResource("/ui/theme.css").toExternalForm());

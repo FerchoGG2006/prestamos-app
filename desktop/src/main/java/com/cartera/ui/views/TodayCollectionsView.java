@@ -234,16 +234,15 @@ public class TodayCollectionsView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(16);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(2);
         Label title = new Label("Ruta y Cobros de Hoy");
         title.getStyleClass().add("section-title");
         lblCounter.getStyleClass().add("muted");
         lblCounter.setStyle("-fx-font-size: 12px;");
+        lblCounter.setWrapText(true);
         titleBox.getChildren().addAll(title, lblCounter);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
 
         // Botón Registrar Gasto
         btnReportExpense = new Button("Gasto de Ruta");
@@ -263,7 +262,8 @@ public class TodayCollectionsView extends VBox {
         btnRefresh.setStyle("-fx-font-size: 12px; -fx-padding: 7 12;");
         btnRefresh.setOnAction(e -> refreshData());
 
-        top.getChildren().addAll(titleBox, btnReportExpense, btnSyncMobile, btnRefresh);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnReportExpense, btnSyncMobile, btnRefresh);
+        top.getChildren().addAll(titleBox, actions);
         getChildren().add(top);
     }
 
@@ -288,10 +288,13 @@ public class TodayCollectionsView extends VBox {
     private VBox createMiniKpiCard(String label, Label valueLabel) {
         VBox card = new VBox(4);
         card.getStyleClass().add("metric-card");
-        card.setStyle("-fx-padding: 10 16; -fx-background-radius: 10; -fx-border-radius: 10;");
+        card.setMinWidth(0);
+        card.setMaxWidth(Double.MAX_VALUE);
+        card.setStyle("-fx-padding: 10 14; -fx-background-radius: 10; -fx-border-radius: 10;");
         HBox.setHgrow(card, Priority.ALWAYS);
 
         Label lbl = new Label(label);
+        lbl.setWrapText(true);
         lbl.setStyle("-fx-font-size: 10px; -fx-font-weight: bold; -fx-text-fill: #64748b; -fx-letter-spacing: 0.4px;");
 
         card.getChildren().addAll(lbl, valueLabel);
@@ -299,10 +302,6 @@ public class TodayCollectionsView extends VBox {
     }
 
     private void buildFilterPills() {
-        HBox pillsBox = new HBox(8);
-        pillsBox.setAlignment(Pos.CENTER_LEFT);
-        pillsBox.setPadding(new Insets(2, 0, 2, 0));
-
         configurePill(btnPillTodos, FilterPillType.TODOS, "filter-pill-active");
         configurePill(btnPillCobrarHoy, FilterPillType.COBRAR_HOY, "filter-pill-active");
         configurePill(btnPillMora, FilterPillType.MORA, "filter-pill-active-mora");
@@ -310,7 +309,9 @@ public class TodayCollectionsView extends VBox {
         configurePill(btnPillPagados, FilterPillType.PAGADOS, "filter-pill-active-paid");
         configurePill(btnPillPromesas, FilterPillType.PROMESAS, "filter-pill-active-promise");
 
-        pillsBox.getChildren().addAll(btnPillTodos, btnPillCobrarHoy, btnPillMora, btnPillAlDia, btnPillPagados, btnPillPromesas);
+        FlowPane pillsBox = UiLabels.actionFlow(8, 8,
+                btnPillTodos, btnPillCobrarHoy, btnPillMora, btnPillAlDia, btnPillPagados, btnPillPromesas);
+        pillsBox.setPadding(new Insets(2, 0, 2, 0));
         getChildren().add(pillsBox);
     }
 
@@ -350,15 +351,12 @@ public class TodayCollectionsView extends VBox {
         VBox routeContainer = new VBox(10);
         VBox.setVgrow(routeContainer, Priority.ALWAYS);
 
-        HBox searchRow = new HBox(10);
-        searchRow.setAlignment(Pos.CENTER_LEFT);
-
         searchField = new TextField();
         searchField.setPromptText("Buscar cliente por nombre, cédula, dirección o barrio...");
         searchField.getStyleClass().add("search-field");
-        searchField.setPrefWidth(340);
+        searchField.setPrefWidth(270);
 
-        Label lblFreq = new Label("Modalidad:");
+        Label lblFreq = UiLabels.keepFullText(new Label("Modalidad:"));
         lblFreq.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px; -fx-font-weight: bold;");
 
         cmbFreqFilter = new ComboBox<>();
@@ -443,10 +441,9 @@ public class TodayCollectionsView extends VBox {
         btnMoveDown.setTooltip(new Tooltip("Bajar cliente en el orden de visita"));
         btnMoveDown.setOnAction(e -> moveSelectedRow(1));
 
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
-
-        searchRow.getChildren().addAll(searchField, lblFreq, cmbFreqFilter, btnAutoSort, btnMoveUp, btnMoveDown, spacer);
+        HBox freqGroup = new HBox(6, lblFreq, cmbFreqFilter);
+        freqGroup.setAlignment(Pos.CENTER_LEFT);
+        FlowPane searchRow = UiLabels.actionFlow(8, 8, searchField, freqGroup, btnAutoSort, btnMoveUp, btnMoveDown);
 
         routeContainer.getChildren().addAll(searchRow, buildTableCard());
         getChildren().add(routeContainer);
@@ -571,7 +568,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colCustomer.setPrefWidth(220);
+        colCustomer.setMinWidth(150);
+        colCustomer.setPrefWidth(185);
 
         // 2. Columna Dirección con Pin y Botón Google Maps
         TableColumn<CollectionItem, CollectionItem> colAddress = new TableColumn<>("DIRECCIÓN / UBICACIÓN");
@@ -591,8 +589,9 @@ public class TodayCollectionsView extends VBox {
                     addrRow.setAlignment(Pos.CENTER_LEFT);
                     Label address = new Label(item.address());
                     address.setStyle("-fx-text-fill: #1e293b; -fx-font-size: 13px; -fx-font-weight: 500;");
+                    HBox.setHgrow(address, Priority.SOMETIMES);
 
-                    Button btnMap = new Button("Mapa");
+                    Button btnMap = UiLabels.keepFullText(new Button("Mapa"));
                     btnMap.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #0f172a; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-padding: 1 6; -fx-font-size: 10px; -fx-font-weight: bold;");
                     btnMap.setTooltip(new Tooltip("Abrir dirección en Google Maps"));
                     btnMap.setOnAction(e -> openMap(item.address(), item.neighborhood()));
@@ -607,7 +606,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colAddress.setPrefWidth(210);
+        colAddress.setMinWidth(145);
+        colAddress.setPrefWidth(175);
 
         // 3. Columna Cuota del Día
         TableColumn<CollectionItem, CollectionItem> colCuota = new TableColumn<>("CUOTA DEL DÍA");
@@ -646,7 +646,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colCuota.setPrefWidth(140);
+        colCuota.setMinWidth(105);
+        colCuota.setPrefWidth(125);
 
         // 4. Columna Saldo Total
         TableColumn<CollectionItem, CollectionItem> colBalance = new TableColumn<>("SALDO TOTAL");
@@ -673,7 +674,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colBalance.setPrefWidth(130);
+        colBalance.setMinWidth(95);
+        colBalance.setPrefWidth(115);
 
         // 5. Columna Estado (Pill Badge alineada con mobile)
         TableColumn<CollectionItem, CollectionItem> colStatus = new TableColumn<>("ESTADO");
@@ -716,7 +718,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colStatus.setPrefWidth(130);
+        colStatus.setMinWidth(100);
+        colStatus.setPrefWidth(115);
 
         // 6. Columna Acción (Cobrar + Recibo/Recordatorio WhatsApp)
         TableColumn<CollectionItem, Void> colAction = new TableColumn<>("ACCIÓN");
@@ -728,22 +731,22 @@ public class TodayCollectionsView extends VBox {
                     setGraphic(null);
                 } else {
                     CollectionItem item = getTableView().getItems().get(getIndex());
-                    HBox actBox = new HBox(6);
+                    HBox actBox = new HBox(5);
                     actBox.setAlignment(Pos.CENTER_LEFT);
 
-                    Button btnFicha = new Button("360°");
+                    Button btnFicha = UiLabels.keepFullText(new Button("360°"));
                     btnFicha.setTooltip(new Tooltip("Abrir Ficha 360° completa del cliente"));
                     btnFicha.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #0f172a; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-cursor: hand;");
                     btnFicha.setOnAction(e -> {
                         if (onOpenCustomer360 != null) onOpenCustomer360.accept(item.customerId());
                     });
 
-                    Button btnWhatsApp = new Button("WhatsApp");
+                    Button btnWhatsApp = UiLabels.keepFullText(new Button("WhatsApp"));
                     btnWhatsApp.setStyle("-fx-background-color: #dcfce7; -fx-text-fill: #15803d; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #86efac; -fx-border-radius: 6; -fx-cursor: hand;");
                     btnWhatsApp.setOnAction(e -> sendQuickWhatsAppFor(item));
 
                     if (item.isPaidToday()) {
-                        Button btnExtra = new Button("Abonar +");
+                        Button btnExtra = UiLabels.keepFullText(new Button("Abonar +"));
                         btnExtra.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #059669; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-cursor: hand;");
                         btnExtra.setOnAction(e -> {
                             PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, success -> {
@@ -754,14 +757,14 @@ public class TodayCollectionsView extends VBox {
                             });
                         });
 
-                        Button btnReceipt = new Button("Recibo");
+                        Button btnReceipt = UiLabels.keepFullText(new Button("Recibo"));
                         btnReceipt.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #1d4ed8; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #bfdbfe; -fx-border-radius: 6; -fx-cursor: hand;");
                         btnReceipt.setOnAction(e -> showReceiptFor(item));
 
                         actBox.getChildren().addAll(btnExtra, btnReceipt, btnFicha, btnWhatsApp);
                     } else {
-                        Button btnPay = new Button("Cobrar");
-                        btnPay.setStyle("-fx-background-color: #059669; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 12px; -fx-padding: 5 12; -fx-background-radius: 6; -fx-cursor: hand;");
+                        Button btnPay = UiLabels.keepFullText(new Button("Cobrar"));
+                        btnPay.setStyle("-fx-background-color: #059669; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 12px; -fx-padding: 5 11; -fx-background-radius: 6; -fx-cursor: hand;");
                         btnPay.setOnAction(e -> {
                             PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, success -> {
                                 if (success) {
@@ -772,7 +775,7 @@ public class TodayCollectionsView extends VBox {
                         });
 
                         if (followUpService != null) {
-                            Button btnNoPago = new Button("No pagó");
+                            Button btnNoPago = UiLabels.keepFullText(new Button("No pagó"));
                             btnNoPago.setTooltip(new Tooltip("Registrar novedad de visita sin pago (sincroniza con Móvil)"));
                             btnNoPago.setStyle("-fx-background-color: #fff7ed; -fx-text-fill: #c2410c; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #fdba74; -fx-border-radius: 6; -fx-cursor: hand;");
                             btnNoPago.setOnAction(e -> showQuickNonPaymentDialog(item));
@@ -785,7 +788,8 @@ public class TodayCollectionsView extends VBox {
                 }
             }
         });
-        colAction.setPrefWidth(295);
+        colAction.setMinWidth(305);
+        colAction.setPrefWidth(320);
 
         table.setRowFactory(tv -> {
             TableRow<CollectionItem> row = new TableRow<>();

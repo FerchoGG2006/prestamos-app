@@ -533,7 +533,7 @@ public class ConfigurationView extends VBox {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        Button btnNewRoute = new Button("+ Crear Nueva Ruta");
+        Button btnNewRoute = UiLabels.keepFullText(new Button("+ Crear Nueva Ruta"));
         btnNewRoute.getStyleClass().add("btn-primary");
         btnNewRoute.setOnAction(e -> openNewRouteDialog());
 
@@ -597,11 +597,11 @@ public class ConfigurationView extends VBox {
                 } else {
                     RouteEntity r = getTableView().getItems().get(getIndex());
                     boolean isActive = r.getActive() == null || r.getActive() == 1;
-                    Button btnEdit = new Button("Editar");
+                    Button btnEdit = UiLabels.keepFullText(new Button("Editar"));
                     btnEdit.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #0284c7; -fx-border-color: #bae6fd; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                     btnEdit.setOnAction(e -> openEditRouteDialog(r));
 
-                    Button btnToggle = new Button(isActive ? "Desactivar" : "Activar");
+                    Button btnToggle = UiLabels.keepFullText(new Button(isActive ? "Desactivar" : "Activar"));
                     btnToggle.setStyle(isActive
                             ? "-fx-background-color: #fef2f2; -fx-text-fill: #dc2626; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;"
                             : "-fx-background-color: #ecfdf5; -fx-text-fill: #047857; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
@@ -613,7 +613,8 @@ public class ConfigurationView extends VBox {
                 }
             }
         });
-        colRouteActions.setPrefWidth(145);
+        colRouteActions.setMinWidth(175);
+        colRouteActions.setPrefWidth(185);
 
         routeTable.getColumns().addAll(colId, colName, colCollector, colState, colRouteActions);
         routeTable.setItems(routeList);
@@ -898,7 +899,7 @@ public class ConfigurationView extends VBox {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        Button btnNewUser = new Button("+ Registrar Nuevo Cobrador");
+        Button btnNewUser = UiLabels.keepFullText(new Button("+ Registrar Nuevo Cobrador"));
         btnNewUser.getStyleClass().add("btn-primary");
         btnNewUser.setOnAction(e -> openNewUserDialog());
 
@@ -951,11 +952,11 @@ public class ConfigurationView extends VBox {
                 } else {
                     AppUserEntity u = getTableView().getItems().get(getIndex());
                     boolean active = u.getActive() != null && u.getActive() == 1;
-                    Button btnEdit = new Button("Editar");
+                    Button btnEdit = UiLabels.keepFullText(new Button("Editar"));
                     btnEdit.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #0284c7; -fx-border-color: #bae6fd; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                     btnEdit.setOnAction(e -> openEditUserCredentialsDialog(u));
 
-                    Button btnToggle = new Button(active ? "Desactivar" : "Activar");
+                    Button btnToggle = UiLabels.keepFullText(new Button(active ? "Desactivar" : "Activar"));
                     btnToggle.setStyle(active
                             ? "-fx-background-color: #fef2f2; -fx-text-fill: #dc2626; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;"
                             : "-fx-background-color: #ecfdf5; -fx-text-fill: #047857; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
@@ -967,7 +968,8 @@ public class ConfigurationView extends VBox {
                 }
             }
         });
-        colAction.setPrefWidth(145);
+        colAction.setMinWidth(175);
+        colAction.setPrefWidth(185);
 
         userTable.getColumns().addAll(colName, colUser, colRole, colStatus, colAction);
         userTable.setItems(userList);

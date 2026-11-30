@@ -708,23 +708,28 @@ public final class CarteraApplication extends Application {
     }
 
     private HBox topBar() {
-        var bar = new HBox(14);
+        var bar = new HBox(10);
         bar.getStyleClass().add("top-bar");
         bar.setAlignment(Pos.CENTER_LEFT);
 
         topTitle = new Label("Panel Principal");
         topTitle.getStyleClass().add("page-title");
+        topTitle.setMinWidth(140);
+        topTitle.setTooltip(new javafx.scene.control.Tooltip("Panel Principal"));
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
         // Selector Global de Ruta Activa
-        HBox routeSelectorBox = new HBox(8);
+        HBox routeSelectorBox = new HBox(6);
         routeSelectorBox.setAlignment(Pos.CENTER_LEFT);
+        routeSelectorBox.setMinWidth(Region.USE_PREF_SIZE);
         Label lblRoute = new Label("Ruta Activa:");
         lblRoute.setStyle("-fx-text-fill: #334155; -fx-font-size: 12px; -fx-font-weight: bold;");
+        com.cartera.ui.util.UiLabels.keepFullText(lblRoute);
 
-        cmbGlobalRoute.setPrefWidth(220);
+        cmbGlobalRoute.setPrefWidth(185);
+        cmbGlobalRoute.setMinWidth(145);
         cmbGlobalRoute.getStyleClass().add("search-field");
         cmbGlobalRoute.setOnAction(e -> {
             if (updatingGlobalRoute) return;
@@ -740,6 +745,7 @@ public final class CarteraApplication extends Application {
         btnNotifications.setStyle("-fx-background-color: #f8fafc; -fx-text-fill: #475569; -fx-border-color: #cbd5e1; -fx-border-radius: 16; -fx-background-radius: 16; -fx-padding: 5 12; -fx-font-size: 11px; -fx-font-weight: bold; -fx-cursor: hand;");
         btnNotifications.setTooltip(new javafx.scene.control.Tooltip("Ver mora, promesas de hoy y clientes listos para renovar"));
         btnNotifications.setOnAction(e -> openNotificationsDialog());
+        com.cartera.ui.util.UiLabels.keepFullText(btnNotifications);
         MotionUtil.installTactileButton(btnNotifications);
 
         btnUpdateAvailable = new Button("⬆ Actualizar");
@@ -747,12 +753,14 @@ public final class CarteraApplication extends Application {
         btnUpdateAvailable.setVisible(false);
         btnUpdateAvailable.setManaged(false);
         btnUpdateAvailable.setOnAction(e -> showAvailableUpdateDialog());
+        com.cartera.ui.util.UiLabels.keepFullText(btnUpdateAvailable);
         MotionUtil.installTactileButton(btnUpdateAvailable);
 
         btnSyncNow = new Button("↻ Actualizar");
         btnSyncNow.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #1d4ed8; -fx-border-color: #bfdbfe; -fx-border-radius: 16; -fx-background-radius: 16; -fx-padding: 5 12; -fx-font-size: 11px; -fx-font-weight: bold; -fx-cursor: hand;");
         btnSyncNow.setTooltip(new javafx.scene.control.Tooltip("Actualizar datos de la oficina"));
         btnSyncNow.setOnAction(e -> triggerManualCloudSync());
+        com.cartera.ui.util.UiLabels.keepFullText(btnSyncNow);
         MotionUtil.installTactileButton(btnSyncNow);
 
         bar.getChildren().addAll(topTitle, spacer, routeSelectorBox, btnUpdateAvailable, btnNotifications, btnSyncNow);
@@ -940,7 +948,7 @@ public final class CarteraApplication extends Application {
             case "Caja":
             case "Tesorería":
                 activeKey = "Administrativo";
-                effectiveTitle = "Administrativo de Ruta (Patrimonio, Base y Cierres)";
+                effectiveTitle = "Administrativo de Ruta";
                 treasuryManagementView.refresh();
                 viewNode = treasuryManagementView;
                 break;
@@ -974,6 +982,7 @@ public final class CarteraApplication extends Application {
         }
 
         topTitle.setText(effectiveTitle);
+        topTitle.setTooltip(new javafx.scene.control.Tooltip(effectiveTitle));
 
         // Actualizar estilo visual del botón activo
         final String currentActiveKey = activeKey;
@@ -984,6 +993,7 @@ public final class CarteraApplication extends Application {
             }
         });
 
+        com.cartera.ui.util.UiLabels.ensureReadableButtons(viewNode);
         mainContainer.setCenter(viewNode);
         MotionUtil.transitionView(viewNode);
     }

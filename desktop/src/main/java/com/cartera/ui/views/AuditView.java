@@ -58,27 +58,10 @@ public class AuditView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(12);
-        top.setAlignment(Pos.CENTER_LEFT);
-
-        if (!embedded) {
-            VBox titleBox = new VBox(4);
-            Label title = new Label("Auditoría y Trazabilidad");
-            title.getStyleClass().add("section-title");
-            Label subtitle = new Label("Registro inmutable de actividades y movimientos del sistema");
-            subtitle.getStyleClass().add("muted");
-            titleBox.getChildren().addAll(title, subtitle);
-            HBox.setHgrow(titleBox, Priority.ALWAYS);
-            top.getChildren().add(titleBox);
-        }
-
         searchField = new TextField();
         searchField.setPromptText("Buscar por acción, usuario, fecha, entidad o detalle...");
         searchField.getStyleClass().add("search-field");
         searchField.setPrefWidth(embedded ? 360 : 300);
-        if (embedded) {
-            HBox.setHgrow(searchField, Priority.ALWAYS);
-        }
 
         filtered = new FilteredList<>(logList, p -> true);
         SortedList<AuditLogEntity> sorted = new SortedList<>(filtered);
@@ -87,7 +70,7 @@ public class AuditView extends VBox {
 
         searchField.textProperty().addListener((obs, old, val) -> applyFilterAndCount());
 
-        Button btnDetail = new Button("Ver Detalle");
+        Button btnDetail = UiLabels.keepFullText(new Button("Ver Detalle"));
         btnDetail.getStyleClass().add("btn-secondary");
         btnDetail.setOnAction(e -> {
             AuditLogEntity sel = table.getSelectionModel().getSelectedItem();
@@ -96,16 +79,30 @@ public class AuditView extends VBox {
             }
         });
 
-        top.getChildren().addAll(searchField, btnDetail);
+        if (embedded) {
+            HBox top = new HBox(12);
+            top.setAlignment(Pos.CENTER_LEFT);
+            HBox.setHgrow(searchField, Priority.ALWAYS);
+            top.getChildren().addAll(searchField, btnDetail);
+            getChildren().add(top);
+        } else {
+            VBox top = new VBox(10);
+            VBox titleBox = new VBox(4);
+            Label title = new Label("Auditoría y Trazabilidad");
+            title.getStyleClass().add("section-title");
+            Label subtitle = new Label("Registro inmutable de actividades y movimientos del sistema");
+            subtitle.getStyleClass().add("muted");
+            subtitle.setWrapText(true);
+            titleBox.getChildren().addAll(title, subtitle);
 
-        if (!embedded) {
-            Button btnRefresh = new Button("Actualizar");
+            Button btnRefresh = UiLabels.keepFullText(new Button("Actualizar"));
             btnRefresh.getStyleClass().add("btn-secondary");
             btnRefresh.setOnAction(e -> refresh());
-            top.getChildren().add(btnRefresh);
-        }
 
-        getChildren().add(top);
+            FlowPane controls = UiLabels.actionFlow(10, 8, searchField, btnDetail, btnRefresh);
+            top.getChildren().addAll(titleBox, controls);
+            getChildren().add(top);
+        }
     }
 
     private void applyFilterAndCount() {

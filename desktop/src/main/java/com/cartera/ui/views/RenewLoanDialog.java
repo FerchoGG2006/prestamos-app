@@ -12,6 +12,7 @@ import com.cartera.renewals.application.RenewLoanUseCase.RenewLoanCommand;
 import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.receipts.application.OfficialReceiptService.OfficialReceiptModel;
 import com.cartera.ui.util.CurrencyInputUtil;
+import com.cartera.ui.util.UiLabels;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
@@ -276,6 +277,7 @@ public class RenewLoanDialog extends Stage {
         actions.getChildren().addAll(btnCancel, btnConfirm);
 
         root.getChildren().addAll(header, balanceCard, grid, rateHelp, summary, lblFeedback, actions);
+        UiLabels.ensureReadableButtons(root);
 
         var scroll = new ScrollPane(root);
         scroll.setFitToWidth(true);

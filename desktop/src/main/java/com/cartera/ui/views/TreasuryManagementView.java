@@ -1,10 +1,12 @@
 package com.cartera.ui.views;
 
+import com.cartera.ui.util.UiLabels;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -33,37 +35,37 @@ public class TreasuryManagementView extends BorderPane {
         setStyle("-fx-background-color: #f8fafc;");
 
         // Barra superior con selector segmentado
-        var topBar = new HBox(16);
-        topBar.setAlignment(Pos.CENTER_LEFT);
-        topBar.setPadding(new Insets(16, 28, 12, 28));
+        var topBar = new VBox(8);
+        topBar.setPadding(new Insets(14, 24, 12, 24));
         topBar.setStyle("-fx-background-color: #ffffff; -fx-border-color: #e2e8f0; -fx-border-width: 0 0 1 0;");
 
-        var titleBox = new VBox(2);
+        var titleRow = new FlowPane(14, 8);
+        titleRow.setAlignment(Pos.CENTER_LEFT);
+
         var mainTitle = new Label("Administrativo de Ruta");
         mainTitle.setStyle("-fx-text-fill: #0f172a; -fx-font-size: 18px; -fx-font-weight: bold;");
-        subTitle = new Label("Patrimonio total de la ruta (préstamos + intereses), base disponible y liquidaciones");
-        subTitle.getStyleClass().add("muted");
-        titleBox.getChildren().addAll(mainTitle, subTitle);
-
-        Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
 
         // Segmented Control
         var segmentBar = new HBox(4);
         segmentBar.getStyleClass().add("segment-bar");
         segmentBar.setAlignment(Pos.CENTER);
 
-        btnCash = new Button("Base y Arqueo de Caja");
+        btnCash = UiLabels.keepFullText(new Button("Base y Arqueo de Caja"));
         btnCash.getStyleClass().addAll("segment-btn", "segment-btn-active");
         btnCash.setOnAction(e -> showSection("cash"));
 
-        btnSettlements = new Button("Liquidación de Rutas");
+        btnSettlements = UiLabels.keepFullText(new Button("Liquidación de Rutas"));
         btnSettlements.getStyleClass().add("segment-btn");
         btnSettlements.setOnAction(e -> showSection("settlements"));
 
         segmentBar.getChildren().addAll(btnCash, btnSettlements);
+        titleRow.getChildren().addAll(UiLabels.keepFullText(mainTitle), segmentBar);
 
-        topBar.getChildren().addAll(titleBox, spacer, segmentBar);
+        subTitle = new Label("Patrimonio total de la ruta (préstamos + intereses), base disponible y liquidaciones");
+        subTitle.getStyleClass().add("muted");
+        subTitle.setWrapText(true);
+
+        topBar.getChildren().addAll(titleRow, subTitle);
         setTop(topBar);
 
         // Montar vista inicial sin disparar escrituras/consultas antes de login

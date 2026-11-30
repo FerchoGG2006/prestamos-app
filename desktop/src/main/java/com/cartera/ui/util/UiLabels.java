@@ -2,11 +2,30 @@ package com.cartera.ui.util;
 
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.Parent;
+import javafx.scene.control.Accordion;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.Labeled;
+import javafx.scene.control.MenuButton;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TitledPane;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Traducción centralizada de códigos internos a lenguaje comercial para la interfaz.
@@ -88,5 +107,102 @@ public final class UiLabels {
         VBox box = new VBox(4, t, h);
         box.setAlignment(Pos.CENTER);
         return box;
+    }
+
+    /**
+     * Garantiza que un botón, enlace o etiqueta de barra de herramientas nunca se encoja a "..."
+     * cuando el contenedor horizontal se estrecha.
+     */
+    public static <T extends Labeled> T keepFullText(T control) {
+        if (control != null) {
+            control.setMinWidth(Region.USE_PREF_SIZE);
+        }
+        return control;
+    }
+
+    /** Aplica {@link #keepFullText(Labeled)} a múltiples controles de texto o botones. */
+    public static void keepFullText(Labeled... controls) {
+        if (controls == null) return;
+        for (Labeled control : controls) {
+            keepFullText(control);
+        }
+    }
+
+    /**
+     * Crea un {@link FlowPane} envolvente para barras de acciones y filtros, protegiendo
+     * automáticamente todo botón, enlace o etiqueta corta contra truncamiento "...".
+     */
+    public static FlowPane actionFlow(double hgap, double vgap, Node... nodes) {
+        FlowPane flow = new FlowPane(hgap, vgap);
+        flow.setAlignment(Pos.CENTER_LEFT);
+        if (nodes != null && nodes.length > 0) {
+            for (Node n : nodes) {
+                if (n == null) continue;
+                if (n instanceof Labeled lbl && !lbl.isWrapText() && !(n instanceof RadioButton)) {
+                    keepFullText(lbl);
+                } else {
+                    ensureReadableButtons(n);
+                }
+                flow.getChildren().add(n);
+            }
+        }
+        return flow;
+    }
+
+    /**
+     * Recorre recursivamente el árbol de nodos de una vista o diálogo y configura
+     * {@code minWidth = Region.USE_PREF_SIZE} en todos los botones, toggle buttons,
+     * hyperlinks y menu buttons sin ancho mínimo fijo explícito, evitando cualquier "...".
+     */
+    public static void ensureReadableButtons(Node root) {
+        if (root == null) return;
+        Set<Node> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        walkReadableButtons(root, visited);
+    }
+
+    private static void walkReadableButtons(Node node, Set<Node> visited) {
+        if (node == null || !visited.add(node)) return;
+
+        if ((node instanceof Button
+                || (node instanceof ToggleButton && !(node instanceof RadioButton))
+                || node instanceof Hyperlink
+                || node instanceof MenuButton)
+                && ((Region) node).getMinWidth() == Region.USE_COMPUTED_SIZE) {
+            ((Region) node).setMinWidth(Region.USE_PREF_SIZE);
+        }
+
+        if (node instanceof ScrollPane sp) {
+            walkReadableButtons(sp.getContent(), visited);
+        }
+        if (node instanceof SplitPane split) {
+            for (Node item : split.getItems()) {
+                walkReadableButtons(item, visited);
+            }
+        }
+        if (node instanceof TabPane tp) {
+            for (Tab tab : tp.getTabs()) {
+                if (tab != null) {
+                    walkReadableButtons(tab.getContent(), visited);
+                }
+            }
+        }
+        if (node instanceof TitledPane titled) {
+            walkReadableButtons(titled.getContent(), visited);
+        }
+        if (node instanceof Accordion acc) {
+            for (TitledPane pane : acc.getPanes()) {
+                walkReadableButtons(pane, visited);
+            }
+        }
+        if (node instanceof ButtonBar bar) {
+            for (Node btn : bar.getButtons()) {
+                walkReadableButtons(btn, visited);
+            }
+        }
+        if (node instanceof Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                walkReadableButtons(child, visited);
+            }
+        }
     }
 }

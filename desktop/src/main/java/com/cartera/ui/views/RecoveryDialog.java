@@ -1,6 +1,7 @@
 package com.cartera.ui.views;
 
 import com.cartera.infrastructure.backup.OfficeRecoveryService;
+import com.cartera.ui.util.UiLabels;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -12,6 +13,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TextInputDialog;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -204,8 +206,7 @@ public final class RecoveryDialog extends Stage {
             });
         });
 
-        HBox actionBtns = new HBox(10, export, restore);
-        actionBtns.setAlignment(Pos.CENTER_LEFT);
+        FlowPane actionBtns = UiLabels.actionFlow(10, 8, export, restore);
 
         HBox bottomRow = new HBox(close);
         bottomRow.setAlignment(Pos.CENTER_RIGHT);
@@ -214,6 +215,7 @@ public final class RecoveryDialog extends Stage {
         root.setPadding(new Insets(22));
         root.setStyle("-fx-background-color: #ffffff;");
         root.setPrefWidth(680);
+        UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         var css = getClass().getResource("/ui/theme.css");

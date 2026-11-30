@@ -2,6 +2,7 @@ package com.cartera.ui.views;
 
 import com.cartera.infrastructure.licensing.OfficeLicensingService;
 import com.cartera.infrastructure.licensing.SupabaseRegistryClient.RemoteOffice;
+import com.cartera.ui.util.UiLabels;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -78,6 +79,7 @@ public class VendorLicensingDialog {
 
         root.getChildren().addAll(title, subtitle, cloudPane, registerPane, legacyBar, tableCard, lblStatus);
         VBox.setVgrow(tableCard, Priority.ALWAYS);
+        UiLabels.ensureReadableButtons(root);
 
         ScrollPane scroll = new ScrollPane(root);
         scroll.setFitToWidth(true);
@@ -467,8 +469,7 @@ public class VendorLicensingDialog {
             openAddCollectorDialog(sel);
         });
 
-        HBox actions = new HBox(8, btnRefresh, btnAddCollector, btnCopy, btnSuspend, btnRegen);
-        actions.setAlignment(Pos.CENTER_LEFT);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnRefresh, btnAddCollector, btnCopy, btnSuspend, btnRegen);
 
         VBox box = new VBox(8, new Label("3. Oficinas Registradas"), table, actions);
         box.setPadding(new Insets(10));

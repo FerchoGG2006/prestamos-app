@@ -6,6 +6,7 @@ import com.cartera.collections.application.TodayCollectionsService.NotificationT
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.security.UserSessionContext;
+import com.cartera.ui.util.UiLabels;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
@@ -98,8 +99,7 @@ public class NotificationsDialog extends Stage {
         ToggleButton tOverdue = createFilterPill("En Mora", NotificationType.OVERDUE, grp, false);
         ToggleButton tPromise = createFilterPill("Promesas", NotificationType.PROMISE, grp, false);
         ToggleButton tRenew = createFilterPill("Listos para Renovar", NotificationType.RENEWAL_READY, grp, false);
-        HBox filterBar = new HBox(8, tAll, tOverdue, tPromise, tRenew);
-        filterBar.setAlignment(Pos.CENTER_LEFT);
+        FlowPane filterBar = UiLabels.actionFlow(8, 8, tAll, tOverdue, tPromise, tRenew);
 
         // ListView with rich action cards
         VBox.setVgrow(listView, Priority.ALWAYS);
@@ -135,7 +135,7 @@ public class NotificationsDialog extends Stage {
                     Label amt = new Label(CURRENCY.format(item.amount()));
                     amt.setStyle("-fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: " + amountColor(item.type()) + ";");
 
-                    Button btnOpen = new Button("Ficha 360°");
+                    Button btnOpen = UiLabels.keepFullText(new Button("Ficha 360°"));
                     btnOpen.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #1d4ed8; -fx-border-color: #bfdbfe; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 10; -fx-cursor: hand;");
                     btnOpen.setOnAction(e -> {
                         close();
@@ -162,6 +162,7 @@ public class NotificationsDialog extends Stage {
         footer.getChildren().addAll(btnRefresh, btnClose);
 
         root.getChildren().addAll(header, filterBar, listView, footer);
+        UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         try {

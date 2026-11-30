@@ -284,6 +284,7 @@ public class Customer360Dialog extends Stage {
         footer.getChildren().addAll(btnRefresh, btnClose);
 
         root.getChildren().addAll(headerCard, actionStrip, kpiRow, lblFeedback, tabPane, footer);
+        UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         try {
@@ -405,7 +406,7 @@ public class Customer360Dialog extends Stage {
                     HBox h = new HBox(6);
                     h.setAlignment(Pos.CENTER_LEFT);
 
-                    Button btnRec = new Button("Recibo");
+                    Button btnRec = UiLabels.keepFullText(new Button("Recibo"));
                     btnRec.setStyle("-fx-background-color: #eff6ff; -fx-text-fill: #1d4ed8; -fx-border-color: #bfdbfe; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                     btnRec.setOnAction(e -> openPaymentReceipt(pay));
                     h.getChildren().add(btnRec);
@@ -413,7 +414,7 @@ public class Customer360Dialog extends Stage {
                     boolean canReverse = UserSessionContext.getSession().map(UserSession::canReverseOrCancel).orElse(false);
                     boolean activePay = !"ANULADO".equalsIgnoreCase(pay.getStatus()) && !"REVERTIDO".equalsIgnoreCase(pay.getStatus());
                     if (canReverse && activePay && services.reversePaymentUseCase() != null) {
-                        Button btnRev = new Button("Anular");
+                        Button btnRev = UiLabels.keepFullText(new Button("Anular"));
                         btnRev.setStyle("-fx-background-color: #fef2f2; -fx-text-fill: #dc2626; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                         btnRev.setOnAction(e -> confirmReversePayment(pay));
                         h.getChildren().add(btnRev);
@@ -422,6 +423,8 @@ public class Customer360Dialog extends Stage {
                 }
             }
         });
+        colAct.setMinWidth(155);
+        colAct.setPrefWidth(165);
 
         paymentsTable.getColumns().addAll(colDate, colAmt, colMethod, colStatus, colAct);
         paymentsTable.setItems(paymentRows);
@@ -496,16 +499,18 @@ public class Customer360Dialog extends Stage {
                 if (empty || pr == null || !"PENDIENTE".equalsIgnoreCase(pr.getStatus())) {
                     setGraphic(null);
                 } else {
-                    Button bOk = new Button("Cumplida");
+                    Button bOk = UiLabels.keepFullText(new Button("Cumplida"));
                     bOk.setStyle("-fx-background-color: #ecfdf5; -fx-text-fill: #047857; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 5; -fx-cursor: hand;");
                     bOk.setOnAction(e -> resolvePromise(pr, "CUMPLIDA"));
-                    Button bCancel = new Button("Cancelar");
+                    Button bCancel = UiLabels.keepFullText(new Button("Cancelar"));
                     bCancel.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #475569; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 5; -fx-cursor: hand;");
                     bCancel.setOnAction(e -> resolvePromise(pr, "CANCELADA"));
                     setGraphic(new HBox(4, bOk, bCancel));
                 }
             }
         });
+        pColAct.setMinWidth(145);
+        pColAct.setPrefWidth(155);
         promisesTable.getColumns().addAll(pColDate, pColAmt, pColSt, pColAct);
         promisesTable.setItems(promiseRows);
 
@@ -557,13 +562,15 @@ public class Customer360Dialog extends Stage {
                 if (empty || item == null) {
                     setGraphic(null);
                 } else {
-                    Button btnOpen = new Button("Abrir");
+                    Button btnOpen = UiLabels.keepFullText(new Button("Abrir"));
                     btnOpen.getStyleClass().add("btn-secondary");
                     btnOpen.setOnAction(e -> openAttachment(item));
                     setGraphic(btnOpen);
                 }
             }
         });
+        colAct.setMinWidth(85);
+        colAct.setPrefWidth(95);
         filesTable.getColumns().addAll(colName, colDate, colAct);
         filesTable.setItems(fileRows);
 

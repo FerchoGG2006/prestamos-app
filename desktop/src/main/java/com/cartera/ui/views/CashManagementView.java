@@ -97,15 +97,14 @@ public class CashManagementView extends VBox {
     }
 
     private void buildHeader() {
-        HBox top = new HBox(10);
-        top.setAlignment(Pos.CENTER_LEFT);
+        VBox top = new VBox(10);
 
         VBox titleBox = new VBox(4);
         Label title = new Label("Caja de Ruta");
         title.getStyleClass().add("section-title");
         lblScope.getStyleClass().add("muted");
+        lblScope.setWrapText(true);
         titleBox.getChildren().addAll(title, lblScope);
-        HBox.setHgrow(titleBox, Priority.ALWAYS);
 
         Button btnIn = new Button("+ Ingreso");
         btnIn.getStyleClass().add("btn-success");
@@ -127,7 +126,8 @@ public class CashManagementView extends VBox {
         btnRefresh.getStyleClass().add("btn-secondary");
         btnRefresh.setOnAction(e -> refresh());
 
-        top.getChildren().addAll(titleBox, btnIn, btnOut, btnPaperwork, btnRecaudo, btnRefresh);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnIn, btnOut, btnPaperwork, btnRecaudo, btnRefresh);
+        top.getChildren().addAll(titleBox, actions);
         getChildren().add(top);
     }
 
@@ -151,9 +151,12 @@ public class CashManagementView extends VBox {
     private VBox metricCard(String title, Label valueLabel) {
         VBox card = new VBox(6);
         card.getStyleClass().add("metric-card");
+        card.setMinWidth(0);
+        card.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(card, Priority.ALWAYS);
         Label lbl = new Label(title);
         lbl.getStyleClass().add("metric-title");
+        lbl.setWrapText(true);
         card.getChildren().addAll(lbl, valueLabel);
         return card;
     }
@@ -530,6 +533,7 @@ public class CashManagementView extends VBox {
         root.getChildren().add(new VBox(2, title, subtitle));
         root.getChildren().addAll(fields);
         root.getChildren().addAll(lblFeedback, actions);
+        UiLabels.ensureReadableButtons(root);
 
         Scene scene = new Scene(root);
         scene.getStylesheets().add(getClass().getResource("/ui/theme.css").toExternalForm());
