@@ -1,5 +1,6 @@
 package com.cartera.settlement.application;
 
+import com.cartera.collections.application.OperatingDateResolver;
 import com.cartera.payments.domain.PaymentMethods;
 
 import com.cartera.infrastructure.security.FinancialAccess;
@@ -66,6 +67,7 @@ public class SettlementUseCase {
     private final FinancialAccess access;
     private final LoanRepository loanRepository;
     private SystemSettingRepository settingRepository;
+    private OperatingDateResolver operatingDateResolver;
 
     public SettlementUseCase(
             CollectionSessionRepository sessionRepository,
@@ -79,7 +81,7 @@ public class SettlementUseCase {
             FinancialAccess access
     ) {
         this(sessionRepository, settlementRepository, paymentRepository, auditLogRepository,
-                cashMovementRepository, userRepository, databaseBackupService, routeRepository, access, null, null);
+                cashMovementRepository, userRepository, databaseBackupService, routeRepository, access, null, null, null);
     }
 
     public SettlementUseCase(
@@ -95,7 +97,25 @@ public class SettlementUseCase {
             LoanRepository loanRepository
     ) {
         this(sessionRepository, settlementRepository, paymentRepository, auditLogRepository,
-                cashMovementRepository, userRepository, databaseBackupService, routeRepository, access, loanRepository, null);
+                cashMovementRepository, userRepository, databaseBackupService, routeRepository, access, loanRepository, null, null);
+    }
+
+    public SettlementUseCase(
+            CollectionSessionRepository sessionRepository,
+            DailySettlementRepository settlementRepository,
+            PaymentRepository paymentRepository,
+            AuditLogRepository auditLogRepository,
+            CashMovementRepository cashMovementRepository,
+            AppUserRepository userRepository,
+            DatabaseBackupService databaseBackupService,
+            com.cartera.infrastructure.persistence.repository.RouteRepository routeRepository,
+            FinancialAccess access,
+            LoanRepository loanRepository,
+            SystemSettingRepository settingRepository
+    ) {
+        this(sessionRepository, settlementRepository, paymentRepository, auditLogRepository,
+                cashMovementRepository, userRepository, databaseBackupService, routeRepository, access,
+                loanRepository, settingRepository, null);
     }
 
     @Autowired
@@ -110,7 +130,8 @@ public class SettlementUseCase {
             com.cartera.infrastructure.persistence.repository.RouteRepository routeRepository,
             FinancialAccess access,
             LoanRepository loanRepository,
-            @Autowired(required = false) SystemSettingRepository settingRepository
+            @Autowired(required = false) SystemSettingRepository settingRepository,
+            @Autowired(required = false) OperatingDateResolver operatingDateResolver
     ) {
         this.access = access;
         this.routeRepository = routeRepository;
@@ -123,6 +144,7 @@ public class SettlementUseCase {
         this.databaseBackupService = databaseBackupService;
         this.loanRepository = loanRepository;
         this.settingRepository = settingRepository;
+        this.operatingDateResolver = operatingDateResolver;
     }
 
     private BigDecimal cashCollected(List<PaymentEntity> payments) {
@@ -315,6 +337,16 @@ public class SettlementUseCase {
     }
 
     /**
+     * Resuelve la jornada operativa activa para la ruta indicada (paridad con Móvil - Spec 022).
+     */
+    public LocalDate resolveActiveOperatingDate(String routeFilter) {
+        if (operatingDateResolver != null) {
+            return operatingDateResolver.resolveOperatingDate(routeFilter);
+        }
+        return LocalDate.now();
+    }
+
+    /**
      * Lee la Base de Inicio guardada manualmente (o sincronizada desde Móvil) para `<routeId>::<YYYY-MM-DD>`.
      */
     public Optional<BigDecimal> getSavedOpeningRouteBase(String routeId, LocalDate date) {
@@ -426,7 +458,7 @@ public class SettlementUseCase {
                 balance = balance.add(optRoute.get().getInitialCashBase());
             }
         }
-        for (var m : cashMovementRepository.findAll()) {
+        for (var m : CashLedger.deduplicateMovements(cashMovementRepository.findAll(), paymentIndex)) {
             if (!targetRoute.equalsIgnoreCase(normalizeRouteId(m.getRouteId()))) {
                 continue;
             }
@@ -1050,6 +1082,12 @@ public class SettlementUseCase {
         session.setClosedAt(nowTime);
         session.setActualCollection(actualDelivered);
         sessionRepository.save(session);
+
+        // Avanzar jornada operativa activa de la ruta tras cierre exitoso (paridad con Móvil - Spec 022)
+        if (operatingDateResolver != null && targetRoute != null && !targetRoute.isBlank() && sessionDate != null) {
+            OperatingDateResolver.parseIsoDate(sessionDate)
+                    .ifPresent(closedDate -> operatingDateResolver.advanceAfterSettlement(targetRoute, closedDate));
+        }
 
         // Auditoría
         String user = actor.userId();

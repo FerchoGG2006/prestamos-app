@@ -414,6 +414,8 @@ export interface OfficeCompanyConfig {
   routeInitialCashBase: number;     // Base de efectivo entregada al cobrador en la mañana
   dailyOpeningBaseByRouteDate?: Record<string, number>; // Base de inicio por ruta y fecha ("routeId::YYYY-MM-DD")
   dailyOpeningBaseMeta?: Record<string, { amount: number; updatedAt: string }>; // Control LWW para sincronización multi-dispositivo
+  activeOperatingDateByRoute?: Record<string, string>; // Jornada operativa activa por ruta ("routeId" -> "YYYY-MM-DD") sincronizada con Escritorio
+  activeOperatingDateMeta?: Record<string, { date: string; updatedAt: string }>; // Control LWW de jornada operativa por ruta
   officeServerUrl?: string;         // URL del servidor Desktop en Red Local Wi-Fi o Nube (ej. http://192.168.1.10:8765)
   recoveryPin?: string;             // PIN maestro de recuperación de contraseña de Admin (sin perder cartera)
   autoCloudSyncEnabled?: boolean;   // Sincronización automática en segundo plano cuando hay conexión

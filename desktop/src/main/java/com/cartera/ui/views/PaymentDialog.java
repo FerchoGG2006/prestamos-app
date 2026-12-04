@@ -52,6 +52,17 @@ public class PaymentDialog {
                             SystemSettingRepository settingRepository,
                             LoanRepository loanRepository,
                             Consumer<Boolean> onFinished) {
+        show(parentStage, item, useCase, settingRepository, loanRepository, LocalDate.now(), onFinished);
+    }
+
+    public static void show(Stage parentStage,
+                            CollectionItem item,
+                            RecordPaymentUseCase useCase,
+                            SystemSettingRepository settingRepository,
+                            LoanRepository loanRepository,
+                            LocalDate operatingDate,
+                            Consumer<Boolean> onFinished) {
+        final LocalDate effectiveOperatingDate = operatingDate != null ? operatingDate : LocalDate.now();
         Stage dialog = new Stage();
         dialog.initModality(Modality.WINDOW_MODAL);
         dialog.initOwner(parentStage);
@@ -197,7 +208,7 @@ public class PaymentDialog {
                         amount,
                         cmbMethod.getValue(),
                         collectorId,
-                        LocalDate.now(),
+                        effectiveOperatingDate,
                         idempotencyKey
                 );
 

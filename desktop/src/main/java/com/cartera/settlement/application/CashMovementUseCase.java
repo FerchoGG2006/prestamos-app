@@ -140,7 +140,7 @@ public class CashMovementUseCase {
         }
         var payments = CashLedger.index(paymentRepository.findAll());
         Set<String> allLoanIds = loadAllLoanIds();
-        for (CashMovementEntity m : cashMovementRepository.findAll()) {
+        for (CashMovementEntity m : CashLedger.deduplicateMovements(cashMovementRepository.findAll(), payments)) {
             String cat = m.getCategory() != null ? m.getCategory().toUpperCase().trim() : "";
             if ("RETIRO_PAPELERIA".equals(cat) || isExcludedHistoricalOrOrphan(m, allLoanIds)) continue;
             if (!CashLedger.isPhysical(m, payments)) continue;
@@ -166,7 +166,7 @@ public class CashMovementUseCase {
         boolean all = routeId == null || "ALL".equalsIgnoreCase(routeId);
         var payments = CashLedger.index(paymentRepository.findAll());
         Set<String> allLoanIds = loadAllLoanIds();
-        return cashMovementRepository.findAll().stream()
+        return CashLedger.deduplicateMovements(cashMovementRepository.findAll(), payments).stream()
                 .filter(m -> all || routeId.equalsIgnoreCase(SettlementUseCase.normalizeRouteId(m.getRouteId())))
                 .filter(m -> !isExcludedHistoricalOrOrphan(m, allLoanIds))
                 .filter(m -> {

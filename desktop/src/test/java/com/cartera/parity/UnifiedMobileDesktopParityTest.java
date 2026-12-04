@@ -1,0 +1,419 @@
+package com.cartera.parity;
+
+import com.cartera.CarteraInfrastructureApplication;
+import com.cartera.collections.application.OperatingDateResolver;
+import com.cartera.collections.application.TodayCollectionsService;
+import com.cartera.collections.application.TodayCollectionsService.CollectionItem;
+import com.cartera.collections.application.TodayCollectionsService.DailyMetrics;
+import com.cartera.infrastructure.backup.DatabaseBackupService;
+import com.cartera.infrastructure.licensing.OfficeLicensingService;
+import com.cartera.infrastructure.licensing.SupabaseRegistryClient;
+import com.cartera.infrastructure.persistence.entity.*;
+import com.cartera.infrastructure.persistence.repository.*;
+import com.cartera.infrastructure.security.AuthService;
+import com.cartera.infrastructure.security.UserSession;
+import com.cartera.infrastructure.security.UserSessionContext;
+import com.cartera.ledger.application.ImmutableLedgerService;
+import com.cartera.settlement.application.CashLedger;
+import com.cartera.settlement.application.CashMovementUseCase;
+import com.cartera.settlement.application.SettlementUseCase;
+import com.cartera.sync.application.DesktopCloudSyncService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Suite "Golden Mirror" de paridad $0 entre Motor Móvil y Escritorio (Spec 022).
+ * Verifica:
+ * 1) Deduplicación determinista de reversos duplicados (`ANULACION_PAGO` / `PAYMENT_REVERSAL`) en todas las vistas/servicios.
+ * 2) Resolución determinista de jornada operativa abierta (réplica exacta de Inversiones FBV: cierre 30-Nov, cobros 01-Dic, reloj PC 04-Dic).
+ * 3) Cuotas adelantadas de días previos NO inflan `Cobrados hoy` (`isPaidToday == false`).
+ * 4) Separación de Fondos Digitales únicamente en la jornada operativa activa con integración automática a Base en jornadas posteriores.
+ * 5) Avance automático de jornada operativa tras cierre de liquidación y sincronización bidireccional en `offices.settings`.
+ * 6) Deduplicación de reversos duplicados durante descarga desde Supabase (`DesktopCloudSyncService`).
+ */
+@SpringBootTest(classes = CarteraInfrastructureApplication.class)
+class UnifiedMobileDesktopParityTest {
+
+    private static Path tempDb;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @DynamicPropertySource
+    static void registerProps(DynamicPropertyRegistry registry) throws Exception {
+        tempDb = Files.createTempFile("kredia-parity-022-", ".db");
+        tempDb.toFile().deleteOnExit();
+        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + tempDb.toAbsolutePath());
+        registry.add("cartera.demo-data.enabled", () -> "false");
+        registry.add("cartera.cloud.url", () -> "https://example.supabase.co");
+        registry.add("cartera.cloud.anon-key", () -> "test-anon-key");
+    }
+
+    @Autowired private AuthService authService;
+    @Autowired private OfficeLicensingService licensingService;
+    @Autowired private DatabaseBackupService backupService;
+    @Autowired private ImmutableLedgerService ledgerService;
+    @Autowired private PlatformTransactionManager txManager;
+    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private AppUserRepository userRepository;
+    @Autowired private RouteRepository routeRepository;
+    @Autowired private CustomerRepository customerRepository;
+    @Autowired private LoanRepository loanRepository;
+    @Autowired private InstallmentRepository installmentRepository;
+    @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentAllocationRepository allocationRepository;
+    @Autowired private RenewalRepository renewalRepository;
+    @Autowired private CashMovementRepository cashMovementRepository;
+    @Autowired private SystemSettingRepository settingRepository;
+    @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired private CollectionSessionRepository collectionSessionRepository;
+    @Autowired private DailySettlementRepository dailySettlementRepository;
+    @Autowired private PaymentPromiseRepository paymentPromiseRepository;
+    @Autowired private TodayCollectionsService collectionsService;
+    @Autowired private OperatingDateResolver operatingDateResolver;
+    @Autowired private CashMovementUseCase cashMovementUseCase;
+    @Autowired private SettlementUseCase settlementUseCase;
+
+    @BeforeEach
+    void cleanDb() {
+        UserSessionContext.clear();
+        auditLogRepository.deleteAll();
+        allocationRepository.deleteAll();
+        paymentRepository.deleteAll();
+        cashMovementRepository.deleteAll();
+        dailySettlementRepository.deleteAll();
+        collectionSessionRepository.deleteAll();
+        paymentPromiseRepository.deleteAll();
+        renewalRepository.deleteAll();
+        installmentRepository.deleteAll();
+        loanRepository.deleteAll();
+        customerRepository.deleteAll();
+        routeRepository.deleteAll();
+        jdbcTemplate.execute("DELETE FROM user_role");
+        userRepository.deleteAll();
+        settingRepository.deleteAll();
+    }
+
+    @AfterEach
+    void tearDownSession() {
+        UserSessionContext.clear();
+    }
+
+    private void seedRouteAndUsers(String routeId, String collectorId, BigDecimal initialBase) {
+        userRepository.save(new AppUserEntity("usr-adm-022", "admin022", "hash", "Admin 022", 1, "2026-11-01T08:00:00"));
+        userRepository.save(new AppUserEntity(collectorId, "col022", "hash", "Cobrador 022", 1, "2026-11-01T08:00:00"));
+        RouteEntity route = new RouteEntity(routeId, "Ruta 1", collectorId, 1, "2026-11-01T08:00:00");
+        route.setInitialCashBase(initialBase);
+        routeRepository.save(route);
+        UserSessionContext.setSession(new UserSession("usr-adm-022", "admin022", "Admin 022", "ADMIN"));
+        UserSessionContext.setSelectedRouteId(routeId);
+    }
+
+    private LoanEntity seedCustomerAndLoan(String routeId, String collectorId, String suffix, BigDecimal principal, BigDecimal totalAgreed, int count, LocalDate firstDue) {
+        String cid = "cust-" + suffix;
+        customerRepository.save(new CustomerEntity(
+                cid, "Cliente " + suffix, "DOC-" + suffix, "3000000000", null,
+                "Calle 1", "Centro", "Bogota", "Comerciante", "Tienda", null,
+                "ACTIVO", routeId, collectorId, "2026-11-01T08:00:00"
+        ));
+        String lid = "loan-" + suffix;
+        BigDecimal interestAmount = totalAgreed.subtract(principal).max(BigDecimal.ZERO);
+        LoanEntity loan = new LoanEntity(
+                lid, cid, routeId, collectorId, null, "NUEVO", principal, new BigDecimal("0.20"), interestAmount,
+                totalAgreed, count, "DIARIO", firstDue.minusDays(1).toString(), firstDue.plusDays(count).toString(),
+                "ACTIVO", "2026-11-01T08:00:00"
+        );
+        loanRepository.save(loan);
+        BigDecimal cuota = totalAgreed.divide(BigDecimal.valueOf(count), 0, java.math.RoundingMode.HALF_UP);
+        for (int i = 1; i <= count; i++) {
+            installmentRepository.save(new InstallmentEntity(
+                    "inst-" + suffix + "-" + i,
+                    lid,
+                    i,
+                    firstDue.plusDays(i - 1).toString(),
+                    cuota,
+                    BigDecimal.ZERO,
+                    "PENDIENTE"
+            ));
+        }
+        return loan;
+    }
+
+    private static void assertMoney(String expected, BigDecimal actual, String msg) {
+        assertNotNull(actual, msg + " (was null)");
+        assertEquals(0, new BigDecimal(expected).compareTo(actual), msg + " expected=" + expected + " actual=" + actual.toPlainString());
+    }
+
+    @Test
+    void duplicateReversalForSamePaymentProducesZeroDriftAcrossAllEngines() {
+        String routeId = "route-fbv-1";
+        String collectorId = "usr-col-fbv-1";
+        seedRouteAndUsers(routeId, collectorId, new BigDecimal("376000"));
+        LoanEntity loan = seedCustomerAndLoan(routeId, collectorId, "dup1",
+                new BigDecimal("500000"), new BigDecimal("600000"), 10, LocalDate.of(2026, 12, 1));
+
+        // Réplica exacta del bug observado en cartera.db:
+        // 1 pago ANULADO ($10.000), 1 PAGO_CUOTA (+$10.000) y 2 ANULACION_PAGO (-$10.000 x2 = -$20.000)
+        String payId = "pay-1796133742095-wk1kx";
+        paymentRepository.save(new PaymentEntity(
+                payId, "idem-" + payId, loan.getId(), loan.getCustomerId(), collectorId, null,
+                new BigDecimal("10000"), "EFECTIVO", "ANULADO", "2026-11-30T10:00:00", "Anulado por error"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "cm-1796133742097", routeId, collectorId, null, "ENTRADA", "PAGO_CUOTA",
+                new BigDecimal("10000"), payId, "Cobro", "2026-11-30T10:00:00"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "csm-rev-1796133876658", routeId, collectorId, null, "SALIDA", "ANULACION_PAGO",
+                new BigDecimal("10000"), payId, "Reverso #1", "2026-11-30T04:04:36"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "csm-rev-1796133904080", routeId, collectorId, null, "SALIDA", "ANULACION_PAGO",
+                new BigDecimal("10000"), payId, "Reverso #2 duplicado", "2026-11-30T04:05:04"
+        ));
+
+        DailyMetrics metrics = collectionsService.getDailyMetricsForRoute(LocalDate.of(2026, 12, 1), routeId);
+        assertMoney("376000", metrics.cashBalance(), "Base en caja debe ignorar segundo reverso duplicado");
+        assertMoney("600000", metrics.totalActiveDebt(), "Cartera activa exacta");
+        assertMoney("976000", metrics.totalAdministrativeCapital(), "Patrimonio = Cartera + Base sin -$10.000 fantasma");
+
+        assertMoney("376000", cashMovementUseCase.availableBalance(routeId), "Caja de Ruta debe cuadrar en $376.000");
+        long reversalRowsVisible = cashMovementUseCase.listPhysicalMovements(routeId).stream()
+                .filter(m -> CashLedger.isPaymentReversalCategory(m.getCategory()))
+                .count();
+        assertEquals(1, reversalRowsVisible, "Historial físico debe mostrar exactamente 1 reverso por payment_id");
+
+        BigDecimal openingBase = settlementUseCase.computeAutomaticOpeningRouteBase(collectorId, LocalDate.of(2026, 12, 1));
+        assertMoney("376000", openingBase, "Base de inicio automática debe cuadrar en $376.000");
+    }
+
+    @Test
+    void openOperatingDateMatchesMobileWhenCalendarIsAheadAndComputesExactCollectedAndOverdue() {
+        String routeId = "route-fbv-open";
+        String collectorId = "usr-col-fbv-open";
+        seedRouteAndUsers(routeId, collectorId, BigDecimal.ZERO);
+
+        // Última jornada liquidada: 2026-11-30
+        collectionSessionRepository.save(new CollectionSessionEntity(
+                "ses-2026-11-30", routeId, collectorId, "2026-11-30",
+                "2026-11-30T07:00:00", "2026-11-30T19:00:00", "CERRADA",
+                BigDecimal.ZERO, BigDecimal.ZERO, "Cierre 30 Nov"
+        ));
+        dailySettlementRepository.save(new DailySettlementEntity(
+                "set-2026-11-30", "ses-2026-11-30", BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, "Cuadrado", "CERRADO", "2026-11-30T19:00:00"
+        ));
+
+        // 5 clientes con mora previa a 2026-12-01 sumando exactamente $355.000 (71.000 c/u)
+        // y cuotas futuras 2026-12-01, 12-02, 12-03 que NO deben contar como mora mientras jornada activa sea 2026-12-01
+        for (int c = 1; c <= 5; c++) {
+            String suffix = "mora" + c;
+            String cid = "cust-" + suffix;
+            customerRepository.save(new CustomerEntity(
+                    cid, "Moroso " + c, "DOCM-" + c, "300000000" + c, null,
+                    "Calle", "Barrio", "Bogota", "Comerciante", "Negocio", null,
+                    "ACTIVO", routeId, collectorId, "2026-11-01T08:00:00"
+            ));
+            String lid = "loan-" + suffix;
+            loanRepository.save(new LoanEntity(
+                    lid, cid, routeId, collectorId, null, "NUEVO", new BigDecimal("200000"), new BigDecimal("0.20"),
+                    new BigDecimal("40000"), new BigDecimal("240000"), 4, "DIARIO", "2026-11-28", "2026-12-03",
+                    "ACTIVO", "2026-11-28T08:00:00"
+            ));
+            // Cuota 1 vencida (2026-11-30): $71.000 pendiente (5 * 71.000 = $355.000)
+            installmentRepository.save(new InstallmentEntity(
+                    "inst-" + suffix + "-1", lid, 1, "2026-11-30",
+                    new BigDecimal("71000"), BigDecimal.ZERO, "VENCIDA"
+            ));
+            // Cuotas 2, 3, 4 (12-01, 12-02, 12-03): $12.000 c/u (si se evaluara al 04-Dic sumaría +$180.000 extra de mora!)
+            installmentRepository.save(new InstallmentEntity(
+                    "inst-" + suffix + "-2", lid, 2, "2026-12-01",
+                    new BigDecimal("12000"), BigDecimal.ZERO, "PENDIENTE"
+            ));
+            installmentRepository.save(new InstallmentEntity(
+                    "inst-" + suffix + "-3", lid, 3, "2026-12-02",
+                    new BigDecimal("12000"), BigDecimal.ZERO, "PENDIENTE"
+            ));
+            installmentRepository.save(new InstallmentEntity(
+                    "inst-" + suffix + "-4", lid, 4, "2026-12-03",
+                    new BigDecimal("12000"), BigDecimal.ZERO, "PENDIENTE"
+            ));
+        }
+
+        // 10 pagos aplicados sobre la jornada abierta 2026-12-01 sumando exactamente $805.000
+        LoanEntity paidLoan = seedCustomerAndLoan(routeId, collectorId, "active1",
+                new BigDecimal("1000000"), new BigDecimal("1200000"), 10, LocalDate.of(2026, 12, 1));
+        for (int p = 1; p <= 10; p++) {
+            BigDecimal amt = (p == 10) ? new BigDecimal("85000") : new BigDecimal("80000"); // 9*80k + 85k = 805k
+            paymentRepository.save(new PaymentEntity(
+                    "pay-open-" + p, "idem-open-" + p, paidLoan.getId(), paidLoan.getCustomerId(),
+                    collectorId, null, amt, "EFECTIVO", "APLICADO", "2026-12-01T14:0" + (p % 10) + ":00", "Abono"
+            ));
+        }
+
+        // Con reloj de PC en 2026-12-04, OperatingDateResolver debe resolver exactamente 2026-12-01
+        LocalDate resolved = operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 4));
+        assertEquals(LocalDate.of(2026, 12, 1), resolved, "Debe mantener abierta la jornada 2026-12-01 igual que Móvil");
+
+        DailyMetrics metrics = collectionsService.getDailyMetricsForRoute(resolved, routeId);
+        assertEquals(LocalDate.of(2026, 12, 1), metrics.operatingDate());
+        assertMoney("805000", metrics.collectedToday(), "Cobrado hoy debe ser exactamente $805.000");
+        assertMoney("355000", metrics.overdueAmount(), "En mora debe ser $355.000 (sin sumar cuotas del 01-03 Dic)");
+        assertEquals(5, metrics.overdueCustomersCount(), "Exactamente 5 clientes en mora");
+        // expectedTodayFromInstallments = 5*12.000 (morosos) + 120.000 (active1) = 180.000 -> + 355.000 mora = 535.000
+        assertMoney("535000", metrics.expectedDailyGoal(), "Meta esperada debe sumar cuotas de hoy + mora vencida (paridad Móvil)");
+    }
+
+    @Test
+    void prepaidInstallmentFromPriorDayDoesNotInflatePaidTodayCount() {
+        String routeId = "route-prepaid";
+        String collectorId = "usr-col-prepaid";
+        seedRouteAndUsers(routeId, collectorId, BigDecimal.ZERO);
+
+        String cid = "cust-prepaid";
+        customerRepository.save(new CustomerEntity(
+                cid, "Cliente Adelantado", "DOC-PRE", "3001112233", null,
+                "Calle 10", "Norte", "Bogota", "Comerciante", "Bodega", null,
+                "ACTIVO", routeId, collectorId, "2026-11-20T08:00:00"
+        ));
+        String lid = "loan-prepaid";
+        loanRepository.save(new LoanEntity(
+                lid, cid, routeId, collectorId, null, "NUEVO", new BigDecimal("100000"), new BigDecimal("0.20"),
+                new BigDecimal("20000"), new BigDecimal("120000"), 3, "DIARIO", "2026-12-01", "2026-12-06",
+                "ACTIVO", "2026-12-01T08:00:00"
+        ));
+        // Cuota del 04-Dic ya fue pagada el 01-Dic (pending = 0), pero HOY 04-Dic hubo 0 pagos
+        installmentRepository.save(new InstallmentEntity(
+                "inst-pre-1", lid, 1, "2026-12-04",
+                new BigDecimal("40000"), new BigDecimal("40000"), "PAGADA"
+        ));
+        installmentRepository.save(new InstallmentEntity(
+                "inst-pre-2", lid, 2, "2026-12-05",
+                new BigDecimal("40000"), BigDecimal.ZERO, "PENDIENTE"
+        ));
+        paymentRepository.save(new PaymentEntity(
+                "pay-pre-1", "idem-pre-1", lid, cid, collectorId, null,
+                new BigDecimal("40000"), "EFECTIVO", "APLICADO", "2026-12-01T11:00:00", "Pago adelantado"
+        ));
+
+        List<CollectionItem> items = collectionsService.getTodayCollectionItemsForRoute(LocalDate.of(2026, 12, 4), routeId);
+        assertEquals(1, items.size());
+        assertFalse(items.get(0).isPaidToday(), "Cuota pre-pagada días atrás NO puede contarse como PAGADO HOY");
+        assertEquals("PRÓXIMA CUOTA", items.get(0).statusText());
+    }
+
+    @Test
+    void digitalCollectionsSeparateOnActiveOperatingDateAndRollIntoCashOnLaterDay() {
+        String routeId = "route-dig";
+        String collectorId = "usr-col-dig";
+        seedRouteAndUsers(routeId, collectorId, new BigDecimal("100000"));
+        LoanEntity loan = seedCustomerAndLoan(routeId, collectorId, "dig1",
+                new BigDecimal("200000"), new BigDecimal("240000"), 10, LocalDate.of(2026, 12, 1));
+
+        String payId = "pay-nequi-1";
+        paymentRepository.save(new PaymentEntity(
+                payId, "idem-nequi-1", loan.getId(), loan.getCustomerId(), collectorId, null,
+                new BigDecimal("25000"), "NEQUI", "APLICADO", "2026-12-01T10:30:00", "Nequi"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "cm-nequi-1", routeId, collectorId, null, "ENTRADA", "PAGO_CUOTA",
+                new BigDecimal("25000"), payId, "Cobro Nequi", "2026-12-01T10:30:00"
+        ));
+
+        // En la jornada activa del pago (2026-12-01): Fondos digitales = $25.000, Base = $100.000
+        DailyMetrics sameDay = collectionsService.getDailyMetricsForRoute(LocalDate.of(2026, 12, 1), routeId);
+        assertMoney("100000", sameDay.cashBalance(), "Mismo día: efectivo base se mantiene en $100.000");
+        assertMoney("25000", sameDay.digitalBalance(), "Mismo día: fondos digitales = $25.000");
+        assertMoney("365000", sameDay.totalAdministrativeCapital(), "Patrimonio = 240k + 100k + 25k");
+
+        // En jornada posterior (2026-12-02): Fondos digitales = $0, Base absorbe los $25.000 (paridad 1:1 con Móvil)
+        DailyMetrics nextDay = collectionsService.getDailyMetricsForRoute(LocalDate.of(2026, 12, 2), routeId);
+        assertMoney("125000", nextDay.cashBalance(), "Día siguiente: digital previo pasa a Base en caja ($125.000)");
+        assertMoney("0", nextDay.digitalBalance(), "Día siguiente: fondos digitales del día = $0");
+        assertMoney("365000", nextDay.totalAdministrativeCapital(), "Patrimonio inalterado ($365.000)");
+    }
+
+    @Test
+    void closingSettlementAdvancesOperatingDateAndSyncsBidirectionallyWithCloudSettings() {
+        String routeId = "route-adv";
+        String collectorId = "usr-col-adv";
+        seedRouteAndUsers(routeId, collectorId, new BigDecimal("50000"));
+
+        var summary = settlementUseCase.getOrCreateDaySummary(collectorId, LocalDate.of(2026, 12, 1), new BigDecimal("50000"));
+        settlementUseCase.closeSettlement(
+                summary.sessionId(),
+                new BigDecimal("50000"),
+                new BigDecimal("50000"),
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                null,
+                "Cuadre exacto",
+                "usr-adm-022"
+        );
+
+        assertEquals(Optional.of(LocalDate.of(2026, 12, 2)), operatingDateResolver.getPersistedOperatingDate(routeId),
+                "Cerrar 2026-12-01 debe persistir jornada operativa 2026-12-02");
+        assertEquals(LocalDate.of(2026, 12, 2),
+                operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 4)),
+                "Resolver debe devolver 2026-12-02 tras el cierre");
+
+        // Verificar que DesktopCloudSyncService publica activeOperatingDateByRoute en offices.settings
+        SupabaseRegistryClient stubClient = new SupabaseRegistryClient();
+        DesktopCloudSyncService syncService = new DesktopCloudSyncService(
+                authService, licensingService, stubClient, backupService, ledgerService, txManager, jdbcTemplate,
+                userRepository, routeRepository, customerRepository, loanRepository, installmentRepository,
+                paymentRepository, allocationRepository, renewalRepository, cashMovementRepository,
+                settingRepository, auditLogRepository, collectionSessionRepository, dailySettlementRepository,
+                paymentPromiseRepository
+        );
+        ObjectNode remoteSettings = MAPPER.createObjectNode();
+        ObjectNode merged = syncService.buildMergedOfficeSettings(remoteSettings);
+        assertEquals("2026-12-02", merged.path("activeOperatingDateByRoute").path(routeId).asText(),
+                "offices.settings debe publicar activeOperatingDateByRoute para Móvil");
+        assertEquals("2026-12-02", merged.path("activeOperatingDateMeta").path(routeId).path("date").asText());
+        assertFalse(merged.path("activeOperatingDateMeta").path(routeId).path("updatedAt").asText().isBlank());
+    }
+
+    @Test
+    void cloudPullDeduplicatesDuplicateRemotePaymentReversals() {
+        String routeId = "route-cloud-dedup";
+        String collectorId = "usr-col-cdedup";
+        seedRouteAndUsers(routeId, collectorId, new BigDecimal("200000"));
+        LoanEntity loan = seedCustomerAndLoan(routeId, collectorId, "cd1",
+                new BigDecimal("100000"), new BigDecimal("120000"), 10, LocalDate.of(2026, 12, 1));
+
+        // Simular pagos + doble PAYMENT_REVERSAL en tabla remota
+        List<CashMovementEntity> raw = List.of(
+                new CashMovementEntity("cm-c1", routeId, collectorId, null, "ENTRADA", "PAGO_CUOTA",
+                        new BigDecimal("15000"), "pay-x", "Cobro", "2026-11-30T10:00:00"),
+                new CashMovementEntity("cm-r1", routeId, collectorId, null, "SALIDA", "ANULACION_PAGO",
+                        new BigDecimal("15000"), "pay-x", "Rev 1", "2026-11-30T10:05:00"),
+                new CashMovementEntity("cm-r2", routeId, collectorId, null, "SALIDA", "ANULACION_PAGO",
+                        new BigDecimal("15000"), "pay-x", "Rev 2 dup", "2026-11-30T10:05:30")
+        );
+        Map<String, PaymentEntity> payIdx = CashLedger.index(List.of(
+                new PaymentEntity("pay-x", "idem-x", loan.getId(), loan.getCustomerId(), collectorId, null,
+                        new BigDecimal("15000"), "EFECTIVO", "ANULADO", "2026-11-30T10:00:00", "Anulado")
+        ));
+        List<CashMovementEntity> deduped = CashLedger.deduplicateMovements(raw, payIdx);
+        assertEquals(2, deduped.size(), "Debe conservar exactamente 1 PAGO_CUOTA y 1 ANULACION_PAGO");
+        assertEquals("cm-c1", deduped.get(0).getId());
+        assertEquals("cm-r1", deduped.get(1).getId());
+    }
+}

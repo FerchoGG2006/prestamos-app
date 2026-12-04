@@ -58,6 +58,9 @@ public class SettlementManagementView extends VBox {
 
     private final DatePicker dpDate = new DatePicker(LocalDate.now());
     private final ComboBox<UserOption> cmbCollector = new ComboBox<>();
+    private boolean userSelectedCustomDate = false;
+    private boolean updatingDateProgrammatically = false;
+    private String lastSyncedRoute = null;
 
     private final Label lblCollected = new Label("$ 0");
     private final TextField txtOpeningBase = new TextField("0");
@@ -188,7 +191,12 @@ public class SettlementManagementView extends VBox {
         dpDate.getStyleClass().add("search-field");
         dpDate.setPrefWidth(145);
         dpDate.setMinWidth(135);
-        dpDate.valueProperty().addListener((obs, old, val) -> refresh());
+        dpDate.valueProperty().addListener((obs, old, val) -> {
+            if (!updatingDateProgrammatically) {
+                userSelectedCustomDate = true;
+                refresh();
+            }
+        });
 
         Label lblCobrador = new Label("Cobrador:");
         lblCobrador.setStyle("-fx-text-fill: #334155; -fx-font-size: 12px; -fx-font-weight: bold;");
@@ -893,6 +901,23 @@ public class SettlementManagementView extends VBox {
     }
 
     public void refresh() {
+        String selectedRoute = UserSessionContext.getSelectedRouteId();
+        boolean routeChanged = !java.util.Objects.equals(lastSyncedRoute, selectedRoute);
+        if (routeChanged || !userSelectedCustomDate) {
+            lastSyncedRoute = selectedRoute;
+            if (routeChanged) {
+                userSelectedCustomDate = false;
+            }
+            LocalDate activeOpDate = settlementUseCase.resolveActiveOperatingDate(selectedRoute);
+            if (activeOpDate != null && !activeOpDate.equals(dpDate.getValue())) {
+                updatingDateProgrammatically = true;
+                try {
+                    dpDate.setValue(activeOpDate);
+                } finally {
+                    updatingDateProgrammatically = false;
+                }
+            }
+        }
         loadCollectors();
         refreshInternal();
     }
@@ -1212,6 +1237,7 @@ public class SettlementManagementView extends VBox {
                     authorId
             );
 
+            userSelectedCustomDate = false;
             refresh();
             notifyDataChanged();
 

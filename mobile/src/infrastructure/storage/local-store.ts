@@ -784,8 +784,11 @@ class LocalStore {
     };
     this.auditLogs.unshift(log);
 
+    this.syncOperatingDateInConfig(targetRouteId, nextDate);
+
     await Promise.all([
       safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession)),
+      safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig)),
       safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
       safeStorage.setItem('@prestamos_operating_date', nextDate),
     ]);
@@ -963,6 +966,33 @@ class LocalStore {
   }
 
   /**
+   * Sincroniza la jornada operativa activa en `officeConfig` para compartirla con Escritorio vía `offices.settings`.
+   */
+  private syncOperatingDateInConfig(
+    routeId: string | undefined,
+    dateIso: string | undefined,
+    updatedAt?: string
+  ): boolean {
+    const cleanRoute = (routeId || '').trim();
+    const cleanDate = (dateIso || '').trim();
+    if (!cleanRoute || cleanRoute === 'ALL' || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      return false;
+    }
+    const curMap = this.officeConfig.activeOperatingDateByRoute || {};
+    const curMeta = this.officeConfig.activeOperatingDateMeta || {};
+    if (curMap[cleanRoute] === cleanDate && curMeta[cleanRoute]?.date === cleanDate) {
+      return false;
+    }
+    const ts = updatedAt || new Date().toISOString();
+    this.officeConfig = {
+      ...this.officeConfig,
+      activeOperatingDateByRoute: { ...curMap, [cleanRoute]: cleanDate },
+      activeOperatingDateMeta: { ...curMeta, [cleanRoute]: { date: cleanDate, updatedAt: ts } },
+    };
+    return true;
+  }
+
+  /**
    * Alinea `activeSession` con `daily_settlements`: si la ruta activa ya cerró la fecha actual,
    * avanza la jornada al siguiente día sin permitir retroceder a una fecha ya sellada.
    */
@@ -984,7 +1014,12 @@ class LocalStore {
 
     const prevDate = this.activeSession?.date || '';
     const prevRoute = this.activeSession?.routeId || '';
-    let candidateDate = prevDate || calendarToday;
+    const syncedRouteDate =
+      targetRouteId && this.officeConfig.activeOperatingDateByRoute?.[targetRouteId]
+        ? String(this.officeConfig.activeOperatingDateByRoute[targetRouteId]).trim()
+        : '';
+    const validSyncedDate = /^\d{4}-\d{2}-\d{2}$/.test(syncedRouteDate) ? syncedRouteDate : '';
+    let candidateDate = prevDate || validSyncedDate || calendarToday;
 
     // En oficinas multi-ruta: si el usuario cambia explícitamente a otra ruta distinta cuya jornada
     // de hoy aún no está cerrada y no tiene movimientos futuros, re-anclar a la fecha calendario de hoy.
@@ -1018,7 +1053,11 @@ class LocalStore {
     const routeChanged = Boolean(cleanPref && cleanPref !== prevRoute);
 
     if (!needsCreate && !dateChanged && !routeChanged) {
-      return false;
+      const configUpdated = this.syncOperatingDateInConfig(targetRouteId, candidateDate);
+      if (configUpdated && persist && this.isInitialized) {
+        safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig));
+      }
+      return configUpdated;
     }
 
     const routeObj = this.routes.find((r) => r.id === targetRouteId);
@@ -1047,8 +1086,11 @@ class LocalStore {
         : this.activeSession?.notes || 'Sesión operativa',
     };
 
+    this.syncOperatingDateInConfig(targetRouteId, candidateDate);
+
     if (persist && this.isInitialized) {
       safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession));
+      safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig));
       safeStorage.setItem('@prestamos_operating_date', candidateDate);
     }
     return true;
@@ -1062,6 +1104,7 @@ class LocalStore {
     if (!changed || !this.activeSession) return;
     await Promise.all([
       safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession)),
+      safeStorage.setItem(STORAGE_KEYS.OFFICE_CONFIG, JSON.stringify(this.officeConfig)),
       safeStorage.setItem('@prestamos_operating_date', this.activeSession.date),
     ]);
     this.notify(false);
@@ -1383,6 +1426,48 @@ class LocalStore {
         }
       }
 
+      // Fusión LWW de jornada operativa activa por ruta (Móvil <-> Escritorio - Spec 022)
+      const rOpMap: Record<string, string> =
+        rSettings.activeOperatingDateByRoute &&
+        typeof rSettings.activeOperatingDateByRoute === 'object'
+          ? rSettings.activeOperatingDateByRoute
+          : {};
+      const rOpMeta: Record<string, { date: string; updatedAt: string }> =
+        rSettings.activeOperatingDateMeta &&
+        typeof rSettings.activeOperatingDateMeta === 'object'
+          ? rSettings.activeOperatingDateMeta
+          : {};
+      const lOpMap = this.officeConfig.activeOperatingDateByRoute || {};
+      const lOpMeta = this.officeConfig.activeOperatingDateMeta || {};
+
+      const mergedOpMap: Record<string, string> = { ...lOpMap };
+      const mergedOpMeta: Record<string, { date: string; updatedAt: string }> = { ...lOpMeta };
+      const opKeys = new Set([
+        ...Object.keys(rOpMap),
+        ...Object.keys(rOpMeta),
+        ...Object.keys(lOpMap),
+        ...Object.keys(lOpMeta),
+      ]);
+      for (const rk of opKeys) {
+        const re = rOpMeta[rk];
+        const le = lOpMeta[rk];
+        const validIso = (v?: string) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+        if (re && le && validIso(re.date) && validIso(le.date)) {
+          if ((re.updatedAt || '') > (le.updatedAt || '')) {
+            mergedOpMeta[rk] = { date: re.date.trim(), updatedAt: re.updatedAt || '' };
+            mergedOpMap[rk] = re.date.trim();
+          } else {
+            mergedOpMeta[rk] = { date: le.date.trim(), updatedAt: le.updatedAt || '' };
+            mergedOpMap[rk] = le.date.trim();
+          }
+        } else if (re && validIso(re.date)) {
+          mergedOpMeta[rk] = { date: re.date.trim(), updatedAt: re.updatedAt || '' };
+          mergedOpMap[rk] = re.date.trim();
+        } else if (!le && validIso(rOpMap[rk]) && !validIso(lOpMap[rk])) {
+          mergedOpMap[rk] = rOpMap[rk].trim();
+        }
+      }
+
       const remoteSettingsUpdatedAt =
         (typeof rSettings.settingsUpdatedAt === 'string' && rSettings.settingsUpdatedAt.trim()) ||
         (typeof remote.office?.updated_at === 'string' && remote.office.updated_at.trim()) ||
@@ -1481,6 +1566,8 @@ class LocalStore {
         ...remotePolicyPatch,
         dailyOpeningBaseByRouteDate: mergedMap,
         dailyOpeningBaseMeta: mergedMeta,
+        activeOperatingDateByRoute: mergedOpMap,
+        activeOperatingDateMeta: mergedOpMeta,
       };
 
       // Sincronización bidireccional de Promesas de Pago (offices.settings.desktopPromises)
@@ -5292,6 +5379,12 @@ class LocalStore {
     const payment = this.payments[paymentIdx];
     if (payment.status === 'REVERSED' || payment.status === 'ANNULLED') {
       throw new Error('Este abono ya fue anulado previamente.');
+    }
+    const alreadyHasReversalMovement = this.cashMovements.some(
+      (cm) => cm.category === 'PAYMENT_REVERSAL' && cm.referenceId === payment.id
+    );
+    if (alreadyHasReversalMovement) {
+      throw new Error('Este abono ya cuenta con un movimiento de reverso registrado.');
     }
 
     const loanIdx = this.loans.findIndex((l) => l.id === payment.loanId);

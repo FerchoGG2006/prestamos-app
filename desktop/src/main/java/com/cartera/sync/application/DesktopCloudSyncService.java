@@ -1,5 +1,6 @@
 package com.cartera.sync.application;
 
+import com.cartera.collections.application.OperatingDateResolver;
 import com.cartera.infrastructure.backup.DatabaseBackupService;
 import com.cartera.infrastructure.licensing.OfficeLicensingService;
 import com.cartera.infrastructure.licensing.SupabaseRegistryClient;
@@ -12,6 +13,7 @@ import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.ledger.application.ImmutableLedgerService;
 import com.cartera.ledger.application.ImmutableLedgerService.AppendEventCommand;
+import com.cartera.settlement.application.CashLedger;
 import com.cartera.settlement.application.SettlementUseCase;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -633,6 +635,8 @@ public class DesktopCloudSyncService {
             if (k == null) continue;
             if (k.startsWith(SettlementUseCase.KEY_OPENING_BASE_PREFIX)
                     || k.startsWith(SettlementUseCase.KEY_OPENING_BASE_META_PREFIX)
+                    || k.startsWith(OperatingDateResolver.KEY_OPERATING_DATE_PREFIX)
+                    || k.startsWith(OperatingDateResolver.KEY_OPERATING_DATE_META_PREFIX)
                     || List.of(
                             "company_name", "company_phone", "company_city",
                             "paperwork_enabled", "paperwork_fee", "default_interest_percent",
@@ -1324,8 +1328,31 @@ public class DesktopCloudSyncService {
                 }
             }
 
-            // 8. Movimientos de Caja
-            for (JsonNode cm : remoteCash) {
+            // 8. Movimientos de Caja (con deduplicación determinista por reference_id para PAGO_CUOTA / ANULACION_PAGO - Spec 022)
+            Map<String, BigDecimal> paymentAmountCapById = new HashMap<>();
+            for (PaymentEntity p : paymentRepository.findAll()) {
+                if (p.getId() != null && p.getAmount() != null) {
+                    paymentAmountCapById.put(p.getId(), p.getAmount());
+                }
+            }
+            Map<String, BigDecimal> existingCollectionByRef = new HashMap<>();
+            Map<String, BigDecimal> existingReversalByRef = new HashMap<>();
+            for (CashMovementEntity existing : cashMovementRepository.findAll()) {
+                String ref = existing.getReferenceId() != null ? existing.getReferenceId().trim() : "";
+                BigDecimal amt = existing.getAmount() != null ? existing.getAmount() : BigDecimal.ZERO;
+                if (ref.isEmpty() || amt.signum() <= 0) continue;
+                if (CashLedger.isPaymentCollectionCategory(existing.getCategory())) {
+                    existingCollectionByRef.merge(ref, amt, BigDecimal::add);
+                } else if (CashLedger.isPaymentReversalCategory(existing.getCategory())) {
+                    existingReversalByRef.merge(ref, amt, BigDecimal::add);
+                }
+            }
+            List<JsonNode> orderedRemoteCash = new ArrayList<>(remoteCash);
+            orderedRemoteCash.sort(Comparator
+                    .comparing((JsonNode cm) -> cm.path("created_at").asText(""))
+                    .thenComparing(cm -> cm.path("id").asText("")));
+
+            for (JsonNode cm : orderedRemoteCash) {
                 String cmId = cm.path("id").asText();
                 if (cmId.isBlank() || cashMovementRepository.findById(cmId).isPresent()) continue;
                 String rid = nullIfInvalid(cm.path("route_id").asText(null), validRouteIds);
@@ -1333,6 +1360,28 @@ public class DesktopCloudSyncService {
                 String refId = cm.path("reference_id").isNull() ? null : cm.path("reference_id").asText(null);
                 String rawCat = cm.path("category").asText("ADJUSTMENT");
                 String mappedCat = mapCashCategoryToDesktop(rawCat, refId, validPaymentIds);
+                BigDecimal amt = bd(cm.path("amount"));
+
+                if (refId != null && !refId.isBlank() && amt.signum() > 0) {
+                    String cleanRef = refId.trim();
+                    BigDecimal cap = paymentAmountCapById.getOrDefault(cleanRef, amt);
+                    if (CashLedger.isPaymentReversalCategory(mappedCat)) {
+                        BigDecimal seen = existingReversalByRef.getOrDefault(cleanRef, BigDecimal.ZERO);
+                        if (seen.add(amt).compareTo(cap) > 0) {
+                            LOG.warn("Omitiendo reverso duplicado desde nube id={} reference_id={} monto={}", cmId, cleanRef, amt);
+                            continue;
+                        }
+                        existingReversalByRef.put(cleanRef, seen.add(amt));
+                    } else if (CashLedger.isPaymentCollectionCategory(mappedCat)) {
+                        BigDecimal seen = existingCollectionByRef.getOrDefault(cleanRef, BigDecimal.ZERO);
+                        if (seen.add(amt).compareTo(cap) > 0) {
+                            LOG.warn("Omitiendo cobro duplicado desde nube id={} reference_id={} monto={}", cmId, cleanRef, amt);
+                            continue;
+                        }
+                        existingCollectionByRef.put(cleanRef, seen.add(amt));
+                    }
+                }
+
                 String createdAt = normalizeCloudTimestampToBogota(
                         cm.path("local_created_at").asText(""),
                         cm.path("created_at").asText(""),
@@ -1343,7 +1392,7 @@ public class DesktopCloudSyncService {
                         cmId, rid, colId, null,
                         mapMovementTypeToDesktop(cm.path("type").asText("INCOME")),
                         mappedCat,
-                        bd(cm.path("amount")),
+                        amt,
                         refId,
                         cm.path("description").asText("Movimiento"),
                         createdAt
@@ -2165,6 +2214,40 @@ public class DesktopCloudSyncService {
             }
         }
 
+        // Jornada operativa activa por ruta (<routeId> -> YYYY-MM-DD) con fusión LWW por timestamp (Spec 022)
+        JsonNode remoteOpDateMap = s.path("activeOperatingDateByRoute");
+        JsonNode remoteOpMetaMap = s.path("activeOperatingDateMeta");
+        if (remoteOpDateMap.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> fields = remoteOpDateMap.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                String routeKey = entry.getKey() != null ? entry.getKey().trim() : "";
+                if (routeKey.isBlank() || !entry.getValue().isTextual()) {
+                    continue;
+                }
+                Optional<LocalDate> parsedDate = OperatingDateResolver.parseIsoDate(entry.getValue().asText(""));
+                if (parsedDate.isEmpty()) continue;
+                String remoteUpdatedAt = "";
+                if (remoteOpMetaMap.isObject() && remoteOpMetaMap.has(routeKey)) {
+                    JsonNode metaItem = remoteOpMetaMap.path(routeKey);
+                    if (metaItem.isObject()) {
+                        remoteUpdatedAt = metaItem.path("updatedAt").asText("");
+                    }
+                }
+                String localValKey = OperatingDateResolver.KEY_OPERATING_DATE_PREFIX + routeKey;
+                String localMetaKey = OperatingDateResolver.KEY_OPERATING_DATE_META_PREFIX + routeKey;
+                String localUpdatedAt = settingRepository.findById(localMetaKey)
+                        .map(SystemSettingEntity::getSettingValue).orElse("");
+                boolean localExists = settingRepository.findById(localValKey).isPresent();
+                if (!localExists || compareIsoTimestamps(remoteUpdatedAt, localUpdatedAt) >= 0) {
+                    saveSetting(localValKey, parsedDate.get().toString(), now);
+                    if (!remoteUpdatedAt.isBlank()) {
+                        saveSetting(localMetaKey, remoteUpdatedAt, now);
+                    }
+                }
+            }
+        }
+
         // Promesas de pago sincronizadas de forma compacta en offices.settings.desktopPromises
         JsonNode remotePromises = s.path("desktopPromises");
         if (paymentPromiseRepository != null && remotePromises.isArray()) {
@@ -2303,7 +2386,7 @@ public class DesktopCloudSyncService {
         return a.equals(b);
     }
 
-    ObjectNode buildMergedOfficeSettings(JsonNode remoteSettings) {
+    public ObjectNode buildMergedOfficeSettings(JsonNode remoteSettings) {
         ObjectNode out = (remoteSettings != null && remoteSettings.isObject())
                 ? (ObjectNode) remoteSettings.deepCopy()
                 : registryClient.createObjectNode();
@@ -2403,6 +2486,37 @@ public class DesktopCloudSyncService {
                     if (!localTs.isBlank()) {
                         ObjectNode metaNode = metaMap.putObject(suffix);
                         metaNode.put("amount", localAmt.longValue());
+                        metaNode.put("updatedAt", localTs);
+                    }
+                }
+            }
+        }
+
+        // Fusionar jornadas operativas activas por ruta (<routeId> -> YYYY-MM-DD) con resolución LWW (Spec 022)
+        boolean hasLocalOperatingDates = localSettings.keySet().stream()
+                .anyMatch(k -> k.startsWith(OperatingDateResolver.KEY_OPERATING_DATE_PREFIX));
+        if (hasLocalOperatingDates) {
+            ObjectNode opDateMap = out.has("activeOperatingDateByRoute") && out.path("activeOperatingDateByRoute").isObject()
+                    ? (ObjectNode) out.path("activeOperatingDateByRoute")
+                    : out.putObject("activeOperatingDateByRoute");
+            ObjectNode opMetaMap = out.has("activeOperatingDateMeta") && out.path("activeOperatingDateMeta").isObject()
+                    ? (ObjectNode) out.path("activeOperatingDateMeta")
+                    : out.putObject("activeOperatingDateMeta");
+
+            for (Map.Entry<String, String> e : localSettings.entrySet()) {
+                if (!e.getKey().startsWith(OperatingDateResolver.KEY_OPERATING_DATE_PREFIX)) continue;
+                String routeKey = e.getKey().substring(OperatingDateResolver.KEY_OPERATING_DATE_PREFIX.length()).trim();
+                if (routeKey.isBlank()) continue;
+                Optional<LocalDate> parsed = OperatingDateResolver.parseIsoDate(e.getValue());
+                if (parsed.isEmpty()) continue;
+                String localTs = localSettings.getOrDefault(OperatingDateResolver.KEY_OPERATING_DATE_META_PREFIX + routeKey, "");
+                String remoteTs = opMetaMap.has(routeKey) && opMetaMap.path(routeKey).isObject()
+                        ? opMetaMap.path(routeKey).path("updatedAt").asText("") : "";
+                if (!opDateMap.has(routeKey) || compareIsoTimestamps(localTs, remoteTs) > 0) {
+                    opDateMap.put(routeKey, parsed.get().toString());
+                    if (!localTs.isBlank()) {
+                        ObjectNode metaNode = opMetaMap.putObject(routeKey);
+                        metaNode.put("date", parsed.get().toString());
                         metaNode.put("updatedAt", localTs);
                     }
                 }

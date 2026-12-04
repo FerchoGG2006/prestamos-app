@@ -19,6 +19,9 @@ import {
   calculateInternalCreditScore,
 } from '../../domain/calculator';
 import { perfMonitor, scrubTelemetryMetadata } from '../../../infrastructure/telemetry/perf-monitor';
+import { supabaseSyncService } from '../../../infrastructure/sync/supabase-client';
+import { localStore } from '../../../infrastructure/storage/local-store';
+import type { OfficeCompanyConfig } from '../../domain/types';
 
 function assertEqual(actual: unknown, expected: unknown, label: string): void {
   if (actual !== expected) {
@@ -152,6 +155,99 @@ export const fintechTier1HardeningTests = (async () => {
     return true;
   });
   assertOk(flushed >= 1, 'Flushed telemetry count >= 1');
+
+  // 8. Paridad Spec 022: Fusión LWW de jornada operativa activa entre Móvil y Escritorio
+  const localCfgBase: OfficeCompanyConfig = {
+    companyName: 'Test',
+    taxId: '900',
+    city: 'Bogotá',
+    address: 'Calle 1',
+    supportPhone: '300',
+    receiptFooterMessage: '',
+    defaultInterestRate: 0.2,
+    defaultInstallmentsCount: 30,
+    defaultFrequency: 'DAILY',
+    excludeSundays: true,
+    paperworkRate: 5000,
+    graceDays: 0,
+    allowCollectorExpenses: true,
+    maxNewLoanLimit: 500000,
+    routeInitialCashBase: 0,
+    activeOperatingDateByRoute: { 'route-1': '2026-12-01', 'route-2': '2026-12-02' },
+    activeOperatingDateMeta: {
+      'route-1': { date: '2026-12-01', updatedAt: '2026-12-01T15:00:00Z' },
+      'route-2': { date: '2026-12-02', updatedAt: '2026-12-02T09:00:00Z' },
+    },
+  };
+  const remoteSettings = {
+    activeOperatingDateByRoute: { 'route-1': '2026-12-02', 'route-2': '2026-12-01', 'route-bad': 'not-a-date' },
+    activeOperatingDateMeta: {
+      'route-1': { date: '2026-12-02', updatedAt: '2026-12-02T01:00:00Z' }, // Desktop liquidó después -> gana remoto
+      'route-2': { date: '2026-12-01', updatedAt: '2026-12-01T08:00:00Z' }, // Local es más reciente -> gana local
+    },
+  };
+  const mergedOp = supabaseSyncService.mergeOperatingDateSettings(remoteSettings, localCfgBase);
+  assertEqual(mergedOp.activeOperatingDateByRoute['route-1'], '2026-12-02', 'Jornada más reciente en Desktop gana en merge LWW');
+  assertEqual(mergedOp.activeOperatingDateByRoute['route-2'], '2026-12-02', 'Jornada más reciente en Móvil gana en merge LWW');
+  assertEqual(mergedOp.activeOperatingDateByRoute['route-bad'], undefined, 'Fecha inválida debe descartarse');
+
+  // 9. Paridad Spec 022: Protección contra doble reverso en Móvil (evita doble PAYMENT_REVERSAL)
+  await localStore.initialize();
+  await localStore.resetToCleanProduction();
+  const routes = localStore.getRoutes();
+  const routeId = routes[0]?.id || 'route-1';
+  const colId = routes[0]?.collectorId || localStore.getUsers()[0]?.id || 'usr-col-1';
+  const createdCust = await localStore.createCustomer({
+    fullName: 'Cliente Guard Reverso',
+    documentNumber: 'CC-GUARD-022',
+    phone: '3001234567',
+    address: 'Calle 1',
+    neighborhood: 'Centro',
+    routeId,
+    collectorId: colId,
+    todayStr: '2026-12-01',
+  });
+  const createdLoan = await localStore.createLoan({
+    customerId: createdCust.id,
+    routeId,
+    collectorId: colId,
+    principal: 100000,
+    interestRate: 0.2,
+    installmentCount: 10,
+    frequency: 'DAILY',
+    todayStr: '2026-12-01',
+  });
+  const paidRes = await localStore.recordPayment({
+    loanId: createdLoan.loan.id,
+    amountReceived: 10000,
+    paymentMethod: 'CASH',
+    collectorId: colId,
+    todayStr: '2026-12-01',
+  });
+  await localStore.reversePayment({
+    paymentId: paidRes.payment.id,
+    reason: 'Error de prueba unitaria',
+    userRole: 'ADMIN',
+    userId: 'usr-admin-1',
+    todayStr: '2026-12-01',
+  });
+  let secondReversalFailed = false;
+  try {
+    await localStore.reversePayment({
+      paymentId: paidRes.payment.id,
+      reason: 'Segundo intento duplicado',
+      userRole: 'ADMIN',
+      userId: 'usr-admin-1',
+      todayStr: '2026-12-01',
+    });
+  } catch {
+    secondReversalFailed = true;
+  }
+  assertEqual(secondReversalFailed, true, 'Segundo reverso sobre mismo pago debe ser rechazado');
+  const revMoves = localStore
+    .getCashMovements()
+    .filter((cm) => cm.category === 'PAYMENT_REVERSAL' && cm.referenceId === paidRes.payment.id);
+  assertEqual(revMoves.length, 1, 'Debe existir exactamente 1 movimiento PAYMENT_REVERSAL por payment_id');
 
   console.log('✅ fintech-tier1-hardening.test.ts: ALL PASSED');
 })();

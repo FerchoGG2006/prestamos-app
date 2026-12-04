@@ -181,6 +181,64 @@ class SupabaseSyncService {
     };
   }
 
+  public mergeOperatingDateSettings(
+    remoteSettings: any,
+    localConfig: OfficeCompanyConfig
+  ): {
+    activeOperatingDateByRoute: Record<string, string>;
+    activeOperatingDateMeta: Record<string, { date: string; updatedAt: string }>;
+  } {
+    const remoteMap: Record<string, string> =
+      remoteSettings && typeof remoteSettings.activeOperatingDateByRoute === 'object'
+        ? remoteSettings.activeOperatingDateByRoute
+        : {};
+    const remoteMeta: Record<string, { date: string; updatedAt: string }> =
+      remoteSettings && typeof remoteSettings.activeOperatingDateMeta === 'object'
+        ? remoteSettings.activeOperatingDateMeta
+        : {};
+    const localMap = localConfig.activeOperatingDateByRoute || {};
+    const localMeta = localConfig.activeOperatingDateMeta || {};
+
+    const mergedMap: Record<string, string> = {};
+    const mergedMeta: Record<string, { date: string; updatedAt: string }> = {};
+    const validIso = (v?: string) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
+    const allKeys = new Set([
+      ...Object.keys(remoteMap),
+      ...Object.keys(remoteMeta),
+      ...Object.keys(localMap),
+      ...Object.keys(localMeta),
+    ]);
+
+    for (const key of allKeys) {
+      const rEntry = remoteMeta[key];
+      const lEntry = localMeta[key];
+      if (rEntry && lEntry && validIso(rEntry.date) && validIso(lEntry.date)) {
+        if ((lEntry.updatedAt || '') >= (rEntry.updatedAt || '')) {
+          mergedMeta[key] = { date: lEntry.date.trim(), updatedAt: lEntry.updatedAt || '' };
+          mergedMap[key] = lEntry.date.trim();
+        } else {
+          mergedMeta[key] = { date: rEntry.date.trim(), updatedAt: rEntry.updatedAt || '' };
+          mergedMap[key] = rEntry.date.trim();
+        }
+      } else if (lEntry && validIso(lEntry.date)) {
+        mergedMeta[key] = { date: lEntry.date.trim(), updatedAt: lEntry.updatedAt || '' };
+        mergedMap[key] = lEntry.date.trim();
+      } else if (rEntry && validIso(rEntry.date)) {
+        mergedMeta[key] = { date: rEntry.date.trim(), updatedAt: rEntry.updatedAt || '' };
+        mergedMap[key] = rEntry.date.trim();
+      } else if (validIso(localMap[key])) {
+        mergedMap[key] = localMap[key].trim();
+      } else if (validIso(remoteMap[key])) {
+        mergedMap[key] = remoteMap[key].trim();
+      }
+    }
+
+    return {
+      activeOperatingDateByRoute: mergedMap,
+      activeOperatingDateMeta: mergedMeta,
+    };
+  }
+
   private isTerminalPromiseStatus(status?: string): boolean {
     const s = String(status || '').toUpperCase();
     return s === 'CUMPLIDA' || s === 'CANCELADA' || s === 'INCUMPLIDA';
@@ -334,6 +392,7 @@ class SupabaseSyncService {
           : {};
 
       const mergedOpening = this.mergeOpeningBaseSettings(existingSettings, config);
+      const mergedOperatingDates = this.mergeOperatingDateSettings(existingSettings, config);
       const mergedPromises = this.mergePromisesSettings(existingSettings, followUp?.promises);
       const mergedVisits = this.mergeNonPaymentVisitsSettings(existingSettings, followUp?.nonPaymentVisits);
 
@@ -354,6 +413,8 @@ class SupabaseSyncService {
         ...existingSettings,
         dailyOpeningBaseByRouteDate: mergedOpening.dailyOpeningBaseByRouteDate,
         dailyOpeningBaseMeta: mergedOpening.dailyOpeningBaseMeta,
+        activeOperatingDateByRoute: mergedOperatingDates.activeOperatingDateByRoute,
+        activeOperatingDateMeta: mergedOperatingDates.activeOperatingDateMeta,
         ...(mergedPromises.length > 0 ? { desktopPromises: mergedPromises } : {}),
         ...(mergedVisits.length > 0 ? { nonPaymentVisits: mergedVisits } : {}),
       };
@@ -381,13 +442,18 @@ class SupabaseSyncService {
             JSON.stringify(mergedOpening.dailyOpeningBaseByRouteDate || {}) ||
           JSON.stringify(existingSettings.dailyOpeningBaseMeta || {}) !==
             JSON.stringify(mergedOpening.dailyOpeningBaseMeta || {});
+        const operatingDatesChanged =
+          JSON.stringify(existingSettings.activeOperatingDateByRoute || {}) !==
+            JSON.stringify(mergedOperatingDates.activeOperatingDateByRoute || {}) ||
+          JSON.stringify(existingSettings.activeOperatingDateMeta || {}) !==
+            JSON.stringify(mergedOperatingDates.activeOperatingDateMeta || {});
         const promisesChanged =
           mergedPromises.length > 0 &&
           JSON.stringify(existingSettings.desktopPromises || []) !== JSON.stringify(mergedPromises);
         const visitsChanged =
           mergedVisits.length > 0 &&
           JSON.stringify(existingSettings.nonPaymentVisits || []) !== JSON.stringify(mergedVisits);
-        if (!openingChanged && !promisesChanged && !visitsChanged) {
+        if (!openingChanged && !operatingDatesChanged && !promisesChanged && !visitsChanged) {
           return true;
         }
       }

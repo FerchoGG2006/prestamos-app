@@ -87,6 +87,7 @@ public class TodayCollectionsView extends VBox {
     private com.cartera.customers.application.FollowUpService followUpService;
     private Map<String, String> routeNameCache = new HashMap<>();
     private Map<String, String> todayNonPaymentReasonByLoanId = new HashMap<>();
+    private LocalDate activeOperatingDate = LocalDate.now();
     private java.util.function.Consumer<String> onOpenCustomer360;
 
     public void setFollowUpService(com.cartera.customers.application.FollowUpService followUpService) {
@@ -749,7 +750,7 @@ public class TodayCollectionsView extends VBox {
                         Button btnExtra = UiLabels.keepFullText(new Button("Abonar +"));
                         btnExtra.setStyle("-fx-background-color: #f1f5f9; -fx-text-fill: #059669; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 5 8; -fx-background-radius: 6; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-cursor: hand;");
                         btnExtra.setOnAction(e -> {
-                            PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, success -> {
+                            PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, activeOperatingDate, success -> {
                                 if (success) {
                                     refreshData();
                                     if (onDataUpdated != null) onDataUpdated.run();
@@ -766,7 +767,7 @@ public class TodayCollectionsView extends VBox {
                         Button btnPay = UiLabels.keepFullText(new Button("Cobrar"));
                         btnPay.setStyle("-fx-background-color: #059669; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 12px; -fx-padding: 5 11; -fx-background-radius: 6; -fx-cursor: hand;");
                         btnPay.setOnAction(e -> {
-                            PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, success -> {
+                            PaymentDialog.show(primaryStage, item, paymentUseCase, systemSettingRepository, loanRepository, activeOperatingDate, success -> {
                                 if (success) {
                                     refreshData();
                                     if (onDataUpdated != null) onDataUpdated.run();
@@ -872,7 +873,7 @@ public class TodayCollectionsView extends VBox {
                     "No se pudo determinar el cobrador titular de la ruta seleccionada.");
             return;
         }
-        RouteExpenseDialog.show(primaryStage, collectorId, routeId, LocalDate.now(), settlementUseCase, saved -> {
+        RouteExpenseDialog.show(primaryStage, collectorId, routeId, activeOperatingDate, settlementUseCase, saved -> {
             if (saved) {
                 refreshData();
                 if (onDataUpdated != null) onDataUpdated.run();
@@ -930,7 +931,8 @@ public class TodayCollectionsView extends VBox {
         }
         routeNameCache = freshRoutes;
 
-        String todayIso = LocalDate.now().toString();
+        activeOperatingDate = collectionsService.resolveActiveOperatingDate();
+        String todayIso = activeOperatingDate.toString();
         Map<String, String> freshNonPay = new HashMap<>();
         if (auditLogRepository != null) {
             for (var log : auditLogRepository.findAll()) {
@@ -945,12 +947,15 @@ public class TodayCollectionsView extends VBox {
         }
         todayNonPaymentReasonByLoanId = freshNonPay;
 
-        var items = collectionsService.getTodayCollectionItems(LocalDate.now());
+        var items = collectionsService.getTodayCollectionItems(activeOperatingDate);
         masterData.setAll(items);
 
         // Actualizar contadores de píldoras (100% alineados con el predicado de filtrado)
         long totalCount = items.size();
-        long cobrarHoyCount = items.stream().filter(i -> !i.isPaidToday() && (i.statusText() == null || !i.statusText().toUpperCase().contains("PRÓXIMA CUOTA"))).count();
+        long cobrarHoyCount = items.stream()
+                .filter(i -> !i.isPaidToday() && (i.statusText() == null
+                        || (!i.statusText().toUpperCase().contains("PRÓXIMA CUOTA") && !"AL DÍA".equalsIgnoreCase(i.statusText()))))
+                .count();
         long moraCount = items.stream().filter(TodayCollectionsView::isOverdueItem).count();
         long alDiaCount = items.stream().filter(i -> !isOverdueItem(i)).count();
         long pagadosCount = items.stream().filter(CollectionItem::isPaidToday).count();
@@ -963,15 +968,19 @@ public class TodayCollectionsView extends VBox {
         btnPillPagados.setText("Pagados (" + pagadosCount + ")");
         btnPillPromesas.setText("Promesas (" + promesasCount + ")");
 
-        // Actualizar KPIs mini strip
-        var m = collectionsService.getDailyMetrics(LocalDate.now());
-        BigDecimal target = items.stream()
-                .filter(i -> i.statusText() == null || !i.statusText().toUpperCase().contains("PRÓXIMA CUOTA"))
+        // Actualizar KPIs mini strip (paridad exacta con Móvil)
+        var m = collectionsService.getDailyMetrics(activeOperatingDate);
+        BigDecimal fallbackTarget = items.stream()
+                .filter(i -> i.statusText() == null
+                        || (!i.statusText().toUpperCase().contains("PRÓXIMA CUOTA") && !"AL DÍA".equalsIgnoreCase(i.statusText())))
                 .map(CollectionItem::installmentAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal target = (m.expectedDailyGoal() != null && m.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+                ? m.expectedDailyGoal()
+                : fallbackTarget;
 
         lblKpiCollected.setText(CURRENCY.format(m.collectedToday() != null ? m.collectedToday() : BigDecimal.ZERO));
-        lblKpiTarget.setText(CURRENCY.format(target.max(m.collectedToday() != null ? m.collectedToday() : BigDecimal.ZERO)));
+        lblKpiTarget.setText(CURRENCY.format(target));
         lblKpiPending.setText(cobrarHoyCount + " clientes");
         lblKpiOverdue.setText(CURRENCY.format(m.overdueAmount()) + " (" + moraCount + ")");
 
@@ -981,17 +990,22 @@ public class TodayCollectionsView extends VBox {
     private void updateStats(List<CollectionItem> items) {
         int total = items.size();
         long pending = items.stream()
-                .filter(i -> !i.isPaidToday() && (i.statusText() == null || !i.statusText().contains("PRÓXIMA CUOTA")))
+                .filter(i -> !i.isPaidToday() && (i.statusText() == null
+                        || (!i.statusText().contains("PRÓXIMA CUOTA") && !"AL DÍA".equalsIgnoreCase(i.statusText()))))
                 .count();
         BigDecimal totalCuotas = items.stream()
-                .filter(i -> !i.isPaidToday() && (i.statusText() == null || !i.statusText().contains("PRÓXIMA CUOTA")))
+                .filter(i -> !i.isPaidToday() && (i.statusText() == null
+                        || (!i.statusText().contains("PRÓXIMA CUOTA") && !"AL DÍA".equalsIgnoreCase(i.statusText()))))
                 .map(CollectionItem::installmentPending)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal totalBalance = items.stream()
                 .map(CollectionItem::loanBalance)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        lblCounter.setText(total + " clientes en vista • " + pending + " pendientes de cobro");
+        String jornadaPrefix = (activeOperatingDate != null && !activeOperatingDate.equals(LocalDate.now()))
+                ? "Jornada activa: " + activeOperatingDate + " • "
+                : "";
+        lblCounter.setText(jornadaPrefix + total + " clientes en vista • " + pending + " pendientes de cobro");
         lblFooterClients.setText("Total mostrados: " + total);
         lblFooterPending.setText("Pendientes: " + pending);
         lblFooterTotalCuotas.setText("Cuotas pendientes: " + CURRENCY.format(totalCuotas));
@@ -1084,7 +1098,7 @@ public class TodayCollectionsView extends VBox {
 
     private Optional<PaymentEntity> findLatestValidPayment(String loanId) {
         if (paymentRepository == null || loanId == null) return Optional.empty();
-        String todayPrefix = LocalDate.now().toString();
+        String todayPrefix = activeOperatingDate != null ? activeOperatingDate.toString() : LocalDate.now().toString();
         List<PaymentEntity> valid = paymentRepository.findByLoanId(loanId).stream()
                 .filter(p -> !"ANULADO".equalsIgnoreCase(p.getStatus())
                         && !"REVERTIDO".equalsIgnoreCase(p.getStatus())
@@ -1187,7 +1201,7 @@ public class TodayCollectionsView extends VBox {
             msg = WhatsAppReceiptUtil.formatOfficialReceiptWhatsAppMessage(published);
         } else {
             BigDecimal paid = item.loanTotal().subtract(item.loanBalance()).max(BigDecimal.ZERO);
-            String todayStr = LocalDate.now().toString();
+            String todayStr = activeOperatingDate != null ? activeOperatingDate.toString() : LocalDate.now().toString();
             int overdueCount = (item.overdueTotal() != null && item.overdueTotal().compareTo(BigDecimal.ZERO) > 0) ? 1 : 0;
             String nextDue = todayStr;
             if (installmentRepository != null) {

@@ -127,6 +127,7 @@ public class DashboardView extends VBox {
     private final Label lblActiveDebt = new Label("$ 0");
     private final Label lblAdministrative = new Label("$ 0");
     private final Label lblOverdue = new Label("$ 0");
+    private final Label lblOverdueSub = new Label("Sin clientes en mora");
 
     // Tabla Comparativa Multi-Ruta
     private final ObservableList<RouteRowItem> routeRows = FXCollections.observableArrayList();
@@ -264,12 +265,18 @@ public class DashboardView extends VBox {
         lblCashPaperworkSub.setManaged(false);
         cashCard.getChildren().add(lblCashPaperworkSub);
 
+        VBox overdueCard = createMetricCard("CARTERA EN MORA", lblOverdue, "metric-value-red", "");
+        overdueCard.getChildren().remove(overdueCard.getChildren().size() - 1);
+        lblOverdueSub.setWrapText(true);
+        lblOverdueSub.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+        overdueCard.getChildren().add(lblOverdueSub);
+
         pillars.getChildren().addAll(
                 cashCard,
                 createMetricCard("FONDOS DIGITALES", lblDigital, "metric-value-green", "Nequi y transferencias"),
                 createMetricCard("CARTERA EN CALLE", lblActiveDebt, "metric-value", "Saldo capital en deuda"),
                 createMetricCard("PATRIMONIO DE RUTA", lblAdministrative, "metric-value", "Cartera + Efectivo base + Digital"),
-                createMetricCard("CARTERA EN MORA", lblOverdue, "metric-value-red", "Cuotas vencidas hoy")
+                overdueCard
         );
 
         // 4. Panel Comparativo Multi-Ruta (Supervisión Gerencial de Rutas)
@@ -489,22 +496,25 @@ public class DashboardView extends VBox {
     }
 
     public void refresh() {
-        LocalDate today = LocalDate.now();
-        var m = collectionsService.getDailyMetrics(today);
-        List<CollectionItem> items = collectionsService.getTodayCollectionItems(today);
+        String selectedRoute = com.cartera.infrastructure.security.UserSessionContext.getSelectedRouteId();
+        LocalDate calendarToday = LocalDate.now();
+        LocalDate operatingDate = collectionsService.resolveActiveOperatingDate(selectedRoute);
+        var m = collectionsService.getDailyMetricsForRoute(operatingDate, selectedRoute);
+        List<CollectionItem> items = collectionsService.getTodayCollectionItemsForRoute(operatingDate, selectedRoute);
 
-        // 1. Cálculos de meta y porcentaje
+        // 1. Cálculos de meta y porcentaje (paridad exacta con Móvil: expectedDailyGoal = cuotas hoy + mora)
         BigDecimal collected = m.collectedToday() != null ? m.collectedToday() : BigDecimal.ZERO;
-        BigDecimal expectedToday = BigDecimal.ZERO;
+        BigDecimal fallbackExpected = BigDecimal.ZERO;
         int paidCount = 0;
         int actionableCount = 0;
 
         for (var item : items) {
-            if (item.statusText() != null && item.statusText().contains("PRÓXIMA CUOTA")) {
+            if (item.statusText() != null
+                    && (item.statusText().contains("PRÓXIMA CUOTA") || "AL DÍA".equalsIgnoreCase(item.statusText()))) {
                 continue;
             }
             actionableCount++;
-            expectedToday = expectedToday.add(item.installmentAmount() != null ? item.installmentAmount() : BigDecimal.ZERO);
+            fallbackExpected = fallbackExpected.add(item.installmentAmount() != null ? item.installmentAmount() : BigDecimal.ZERO);
             if (item.isPaidToday()) {
                 paidCount++;
             }
@@ -513,6 +523,10 @@ public class DashboardView extends VBox {
         if (actionableCount == 0 && !items.isEmpty()) {
             actionableCount = items.size();
         }
+
+        BigDecimal expectedToday = (m.expectedDailyGoal() != null && m.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+                ? m.expectedDailyGoal()
+                : fallbackExpected;
 
         double progressRatio = 0.0;
         if (expectedToday.compareTo(BigDecimal.ZERO) > 0) {
@@ -523,11 +537,10 @@ public class DashboardView extends VBox {
         }
 
         // 2. Asignar valores (respetando período seleccionado y modo privacidad)
-        String selectedRoute = com.cartera.infrastructure.security.UserSessionContext.getSelectedRouteId();
         CollectionPeriod period = cmbPeriod.getValue() != null ? cmbPeriod.getValue() : CollectionPeriod.TODAY;
         BigDecimal heroCollected = (period == CollectionPeriod.TODAY)
                 ? collected
-                : collectionsService.getCollectedAmountForPeriod(period, today, selectedRoute);
+                : collectionsService.getCollectedAmountForPeriod(period, operatingDate, selectedRoute);
 
         lblCollectedHero.setText(formatMoney(heroCollected));
         progressBar.setProgress(progressRatio);
@@ -536,17 +549,22 @@ public class DashboardView extends VBox {
         lblProgressPct.setText(pctInt + "% de la meta alcanzada");
 
         lblPendingCountHero.setText("Cobrados: " + paidCount + " / " + actionableCount + " clientes");
-        lblTargetHero.setText("Meta esperada: " + formatMoney(expectedToday.max(collected)));
+        lblTargetHero.setText("Meta esperada: " + formatMoney(expectedToday));
 
         boolean isAllRoutes = selectedRoute == null || "ALL".equalsIgnoreCase(selectedRoute);
         String routeScopeName = "CONSOLIDADO";
         if (!isAllRoutes && routeRepository != null) {
             routeScopeName = routeRepository.findById(selectedRoute).map(RouteEntity::getName).orElse(selectedRoute);
         }
-        String liveDate = today.format(DATE_FORMATTER);
+        String liveDate = operatingDate.format(DATE_FORMATTER);
         liveDate = liveDate.substring(0, 1).toUpperCase() + liveDate.substring(1);
         if (lblDate != null) {
-            lblDate.setText(liveDate + " • " + (isAllRoutes ? "Consolidado Administrativo de Operación" : "Ruta Activa: " + routeScopeName));
+            String openNotice = !operatingDate.equals(calendarToday)
+                    ? " • Jornada abierta (pendiente de liquidación)"
+                    : "";
+            lblDate.setText(liveDate + " • "
+                    + (isAllRoutes ? "Consolidado Administrativo de Operación" : "Ruta Activa: " + routeScopeName)
+                    + openNotice);
         }
         if (heroTitle != null) {
             String periodLabel = period.label().toUpperCase(Locale.ROOT);
@@ -570,6 +588,10 @@ public class DashboardView extends VBox {
         }
         lblDigital.setText(formatMoney(m.digitalBalance()));
         lblOverdue.setText(formatMoney(m.overdueAmount()));
+        int overdueCustomers = m.overdueCustomersCount();
+        lblOverdueSub.setText(overdueCustomers > 0
+                ? overdueCustomers + " cliente(s) en mora"
+                : "Sin clientes en mora");
 
         // 2a. Banner opcional de bienvenida para oficinas recién creadas (solo ADMIN, 0 clientes, descartable)
         refreshWelcomeBanner();
@@ -589,7 +611,9 @@ public class DashboardView extends VBox {
             Label title = new Label("Cartera en Mora Detectada (" + formatMoney(overdue) + ")");
             title.getStyleClass().add("alert-title");
             title.setStyle("-fx-text-fill: #DC2626; -fx-font-weight: bold;");
-            Label desc = new Label("Existen cuotas vencidas que requieren gestión o cobro prioritario en las rutas.");
+            Label desc = new Label(overdueCustomers > 0
+                    ? overdueCustomers + " cliente(s) con cuotas vencidas que requieren gestión o cobro prioritario en las rutas."
+                    : "Existen cuotas vencidas que requieren gestión o cobro prioritario en las rutas.");
             desc.getStyleClass().add("alert-desc");
             desc.setWrapText(true);
             textCol.getChildren().addAll(title, desc);
@@ -625,7 +649,7 @@ public class DashboardView extends VBox {
             alertsContainer.getChildren().add(alertProgress);
         }
 
-        // 3. Cargar comparativo Multi-Ruta
+        // 3. Cargar comparativo Multi-Ruta (cada ruta sobre su propia jornada operativa activa)
         if (routeRepository != null) {
             List<RouteEntity> allRoutes = routeRepository.findAll().stream()
                     .filter(r -> r.getActive() == null || r.getActive() == 1)
@@ -636,20 +660,25 @@ public class DashboardView extends VBox {
 
             List<RouteRowItem> rows = new ArrayList<>();
             for (RouteEntity r : allRoutes) {
-                var rMetrics = collectionsService.getDailyMetricsForRoute(today, r.getId());
-                var rItems = collectionsService.getTodayCollectionItemsForRoute(today, r.getId());
+                LocalDate routeOpDate = collectionsService.resolveActiveOperatingDate(r.getId());
+                var rMetrics = collectionsService.getDailyMetricsForRoute(routeOpDate, r.getId());
+                var rItems = collectionsService.getTodayCollectionItemsForRoute(routeOpDate, r.getId());
 
                 BigDecimal rCollected = rMetrics.collectedToday() != null ? rMetrics.collectedToday() : BigDecimal.ZERO;
-                BigDecimal rTarget = BigDecimal.ZERO;
+                BigDecimal rFallbackTarget = BigDecimal.ZERO;
                 int rPaid = 0;
                 int rActionable = 0;
                 for (var it : rItems) {
-                    if (it.statusText() != null && it.statusText().contains("PRÓXIMA CUOTA")) continue;
+                    if (it.statusText() != null
+                            && (it.statusText().contains("PRÓXIMA CUOTA") || "AL DÍA".equalsIgnoreCase(it.statusText()))) continue;
                     rActionable++;
-                    rTarget = rTarget.add(it.installmentAmount() != null ? it.installmentAmount() : BigDecimal.ZERO);
+                    rFallbackTarget = rFallbackTarget.add(it.installmentAmount() != null ? it.installmentAmount() : BigDecimal.ZERO);
                     if (it.isPaidToday()) rPaid++;
                 }
                 if (rActionable == 0 && !rItems.isEmpty()) rActionable = rItems.size();
+                BigDecimal rTarget = (rMetrics.expectedDailyGoal() != null && rMetrics.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+                        ? rMetrics.expectedDailyGoal()
+                        : rFallbackTarget;
 
                 double rProgress = 0.0;
                 if (rTarget.compareTo(BigDecimal.ZERO) > 0) {
@@ -665,7 +694,7 @@ public class DashboardView extends VBox {
                         r.getName(),
                         colName,
                         rCollected,
-                        rTarget.max(rCollected),
+                        rTarget,
                         rProgress,
                         rPaid,
                         rActionable,
