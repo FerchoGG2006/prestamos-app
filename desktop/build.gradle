@@ -63,7 +63,7 @@ dependencies {
     implementation 'org.hibernate.orm:hibernate-community-dialects'
     implementation 'org.flywaydb:flyway-core'
     // implementation 'org.flywaydb:flyway-database-sqlite'
-    implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
+    implementation 'org.xerial:sqlite-jdbc:3.54.1.0'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
 
     testImplementation sourceSets.launcher.output.classesDirs
