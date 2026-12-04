@@ -61,6 +61,12 @@ public class LoanEntity {
     @Column(name = "loan_number")
     private String loanNumber;
 
+    @Column(name = "amortization_type")
+    private String amortizationType = "FLAT";
+
+    @Column(name = "effective_annual_rate")
+    private String effectiveAnnualRate;
+
     public LoanEntity() {}
 
     public LoanEntity(String id, String customerId, String routeId, String collectorId, String previousLoanId,
@@ -119,4 +125,8 @@ public class LoanEntity {
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getLoanNumber() { return loanNumber; }
     public void setLoanNumber(String loanNumber) { this.loanNumber = loanNumber; }
+    public String getAmortizationType() { return amortizationType != null ? amortizationType : "FLAT"; }
+    public void setAmortizationType(String amortizationType) { this.amortizationType = amortizationType != null ? amortizationType : "FLAT"; }
+    public String getEffectiveAnnualRate() { return effectiveAnnualRate; }
+    public void setEffectiveAnnualRate(String effectiveAnnualRate) { this.effectiveAnnualRate = effectiveAnnualRate; }
 }

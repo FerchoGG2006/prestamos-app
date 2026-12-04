@@ -655,6 +655,102 @@ public class SupabaseRegistryClient {
         }
     }
 
+    /** Consulta incremental (Delta Sync) de cambios posteriores a `sinceIso` en Supabase. */
+    public Optional<JsonNode> pullOfficeDelta(String supabaseUrl, String apiKey, String sinceIso) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank()) return Optional.empty();
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/pull_office_delta";
+            ObjectNode body = objectMapper.createObjectNode();
+            if (sinceIso != null && !sinceIso.isBlank()) {
+                body.put("p_since_ts", sinceIso.trim());
+            } else {
+                body.putNull("p_since_ts");
+            }
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return Optional.empty();
+            JsonNode root = objectMapper.readTree(resp.body());
+            return root.path("ok").asBoolean(false) ? Optional.of(root) : Optional.empty();
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    /** Lista sesiones activas de la oficina para auditoría y revocación de dispositivos. */
+    public Optional<JsonNode> listActiveSessions(String supabaseUrl, String apiKey) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank()) return Optional.empty();
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/list_kredia_sessions";
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return Optional.empty();
+            JsonNode root = objectMapper.readTree(resp.body());
+            return root.path("ok").asBoolean(false) ? Optional.of(root) : Optional.empty();
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    /** Revoca todas las sesiones activas en la nube de un usuario específico (ej. teléfono perdido). */
+    public boolean revokeUserSessions(String supabaseUrl, String apiKey, String userId) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank() || userId == null || userId.isBlank()) return false;
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/revoke_user_sessions";
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("p_user_id", userId.trim());
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return false;
+            return objectMapper.readTree(resp.body()).path("ok").asBoolean(false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Verifica la integridad criptográfica del Libro Mayor y Partida Doble en la nube. */
+    public Optional<JsonNode> verifyCloudLedgerIntegrity(String supabaseUrl, String apiKey) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank()) return Optional.empty();
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/verify_office_ledger_integrity";
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return Optional.empty();
+            JsonNode root = objectMapper.readTree(resp.body());
+            return root.path("ok").asBoolean(false) ? Optional.of(root) : Optional.empty();
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    /** Sube un lote de telemetría operativa sin PII hacia public.operational_telemetry. */
+    public boolean pushOperationalTelemetryBatch(String supabaseUrl, String apiKey, ArrayNode rows) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank() || rows == null || rows.isEmpty()) return false;
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/operational_telemetry";
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .header("Prefer", "resolution=merge-duplicates")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(rows)))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            return resp.statusCode() >= 200 && resp.statusCode() < 300;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private HttpRequest.Builder baseRequest(String url, String apiKey, String sessionToken, String vendorKey) {
         HttpRequest.Builder b = HttpRequest.newBuilder()
                 .uri(URI.create(url))

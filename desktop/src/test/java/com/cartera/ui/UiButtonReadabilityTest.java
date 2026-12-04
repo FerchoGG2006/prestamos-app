@@ -152,7 +152,7 @@ class UiButtonReadabilityTest {
 
         String config = Files.readString(uiRoot.resolve("views/ConfigurationView.java"));
         assertTrue(config.contains("colRouteActions.setMinWidth(175)"), "ConfigurationView routes colRouteActions must reserve minWidth");
-        assertTrue(config.contains("colAction.setMinWidth(175)"), "ConfigurationView users colAction must reserve minWidth");
+        assertTrue(config.contains("colAction.setMinWidth(245)"), "ConfigurationView users colAction must reserve minWidth for Editar + Contener + Desactivar");
 
         String history = Files.readString(uiRoot.resolve("views/CreditHistoryView.java"));
         assertTrue(history.contains("colActions.setMinWidth(105)"), "CreditHistoryView colActions must reserve minWidth for Ver Cuotas");

@@ -40,16 +40,39 @@ public class AuthService {
     private final RouteRepository routeRepository;
     private final SystemSettingRepository settingRepository;
     private JdbcTemplate jdbcTemplate;
+    private LoginLockoutService loginLockoutService;
+    private TotpMfaService totpMfaService;
+
+    public record AuthAttemptResult(
+            boolean ok,
+            UserSession session,
+            boolean locked,
+            boolean mfaRequired,
+            String errorMessage
+    ) {
+        public static AuthAttemptResult success(UserSession s) { return new AuthAttemptResult(true, s, false, false, ""); }
+        public static AuthAttemptResult lockedOut(String msg) { return new AuthAttemptResult(false, null, true, false, msg); }
+        public static AuthAttemptResult needsMfa(String msg) { return new AuthAttemptResult(false, null, false, true, msg); }
+        public static AuthAttemptResult failed(String msg) { return new AuthAttemptResult(false, null, false, false, msg); }
+    }
 
     public AuthService(AppUserRepository userRepository, AuditLogRepository auditLogRepository) {
-        this(userRepository, auditLogRepository, null, null, null);
+        this(userRepository, auditLogRepository, null, null, null, null, null);
     }
 
     public AuthService(AppUserRepository userRepository,
                        AuditLogRepository auditLogRepository,
                        RouteRepository routeRepository,
                        SystemSettingRepository settingRepository) {
-        this(userRepository, auditLogRepository, routeRepository, settingRepository, null);
+        this(userRepository, auditLogRepository, routeRepository, settingRepository, null, null, null);
+    }
+
+    public AuthService(AppUserRepository userRepository,
+                       AuditLogRepository auditLogRepository,
+                       RouteRepository routeRepository,
+                       SystemSettingRepository settingRepository,
+                       JdbcTemplate jdbcTemplate) {
+        this(userRepository, auditLogRepository, routeRepository, settingRepository, jdbcTemplate, null, null);
     }
 
     @Autowired
@@ -57,12 +80,24 @@ public class AuthService {
                        AuditLogRepository auditLogRepository,
                        RouteRepository routeRepository,
                        SystemSettingRepository settingRepository,
-                       @Autowired(required = false) JdbcTemplate jdbcTemplate) {
+                       @Autowired(required = false) JdbcTemplate jdbcTemplate,
+                       @Autowired(required = false) LoginLockoutService loginLockoutService,
+                       @Autowired(required = false) TotpMfaService totpMfaService) {
         this.userRepository = userRepository;
         this.auditLogRepository = auditLogRepository;
         this.routeRepository = routeRepository;
         this.settingRepository = settingRepository;
         this.jdbcTemplate = jdbcTemplate;
+        this.loginLockoutService = loginLockoutService != null ? loginLockoutService : new LoginLockoutService(jdbcTemplate);
+        this.totpMfaService = totpMfaService != null ? totpMfaService : new TotpMfaService(jdbcTemplate);
+    }
+
+    public LoginLockoutService getLoginLockoutService() {
+        return loginLockoutService;
+    }
+
+    public TotpMfaService getTotpMfaService() {
+        return totpMfaService;
     }
 
     /**
@@ -71,29 +106,72 @@ public class AuthService {
      */
     @Transactional
     public Optional<UserSession> authenticate(String username, String rawPassword) {
-        if (username == null || rawPassword == null) {
-            return Optional.empty();
+        AuthAttemptResult result = authenticateWithDetails(username, rawPassword, null);
+        return result.ok() ? Optional.ofNullable(result.session()) : Optional.empty();
+    }
+
+    /**
+     * Autenticación completa con protección contra fuerza bruta (lockout temporal) y validación 2FA TOTP opcional.
+     */
+    @Transactional
+    public AuthAttemptResult authenticateWithDetails(String username, String rawPassword, String totpCode) {
+        if (username == null || rawPassword == null || username.isBlank()) {
+            return AuthAttemptResult.failed("Ingresa tu usuario y contraseña.");
         }
 
-        Optional<AppUserEntity> optUser = userRepository.findByUsername(username.trim().toLowerCase());
+        String normalizedUser = username.trim().toLowerCase();
+        LoginLockoutService.LockoutStatus lockStatus = loginLockoutService.checkStatus(normalizedUser);
+        if (lockStatus.locked()) {
+            long mins = Math.max(1L, (lockStatus.remainingSeconds(java.time.Instant.now()) + 59L) / 60L);
+            recordFailedLogin(null, normalizedUser, "Bloqueo temporal por fuerza bruta activo");
+            return AuthAttemptResult.lockedOut("Cuenta bloqueada temporalmente por múltiples intentos fallidos. Intenta en " + mins + " minuto(s).");
+        }
+
+        Optional<AppUserEntity> optUser = userRepository.findByUsername(normalizedUser);
         if (optUser.isEmpty()) {
             optUser = userRepository.findByUsername(username.trim());
         }
         if (optUser.isEmpty()) {
-            return Optional.empty();
+            LoginLockoutService.LockoutStatus afterFail = loginLockoutService.recordFailure(normalizedUser);
+            recordFailedLogin(null, username.trim(), "Usuario no encontrado");
+            if (afterFail.locked()) {
+                return AuthAttemptResult.lockedOut("Demasiados intentos fallidos. Acceso bloqueado durante 15 minutos.");
+            }
+            return AuthAttemptResult.failed("Credenciales incorrectas.");
         }
 
         AppUserEntity user = optUser.get();
         if (user.getActive() == null || user.getActive() != 1) {
-            return Optional.empty();
+            return AuthAttemptResult.failed("El usuario se encuentra inactivo.");
         }
 
         boolean validPassword = PasswordHasher.verify(rawPassword, user.getPasswordHash())
                 || (!rawPassword.equals(rawPassword.trim()) && PasswordHasher.verify(rawPassword.trim(), user.getPasswordHash()));
         if (!validPassword) {
-            recordFailedLogin(user.getId(), username.trim());
-            return Optional.empty();
+            LoginLockoutService.LockoutStatus afterFail = loginLockoutService.recordFailure(normalizedUser);
+            recordFailedLogin(user.getId(), username.trim(), "Credenciales incorrectas");
+            if (afterFail.locked()) {
+                return AuthAttemptResult.lockedOut("Demasiados intentos fallidos. Acceso bloqueado durante 15 minutos.");
+            }
+            return AuthAttemptResult.failed("Credenciales incorrectas.");
         }
+
+        // Verificar 2FA TOTP si el usuario lo tiene habilitado
+        if (totpMfaService != null && totpMfaService.isMfaEnabled(user.getId())) {
+            if (totpCode == null || totpCode.isBlank()) {
+                return AuthAttemptResult.needsMfa("Ingresa el código de verificación en dos pasos (2FA).");
+            }
+            if (!totpMfaService.verifyCode(user.getId(), totpCode)) {
+                LoginLockoutService.LockoutStatus afterFail = loginLockoutService.recordFailure(normalizedUser);
+                recordFailedLogin(user.getId(), username.trim(), "Código 2FA TOTP inválido");
+                if (afterFail.locked()) {
+                    return AuthAttemptResult.lockedOut("Demasiados intentos fallidos. Acceso bloqueado durante 15 minutos.");
+                }
+                return AuthAttemptResult.needsMfa("Código 2FA inválido o vencido.");
+            }
+        }
+
+        loginLockoutService.recordSuccess(normalizedUser);
 
         String role = resolveRole(user);
         UserSession session = new UserSession(user.getId(), user.getUsername(), user.getFullName(), role);
@@ -113,7 +191,7 @@ public class AuthService {
                 now
         ));
 
-        return Optional.of(session);
+        return AuthAttemptResult.success(session);
     }
 
     /** Cierra la sesión activa y registra el evento. */
@@ -381,7 +459,7 @@ public class AuthService {
         return "COBRADOR";
     }
 
-    private void recordFailedLogin(String userId, String attemptedUsername) {
+    private void recordFailedLogin(String userId, String attemptedUsername, String reason) {
         try {
             if (auditLogRepository != null) {
                 auditLogRepository.save(new AuditLogEntity(
@@ -392,7 +470,7 @@ public class AuthService {
                         "LOGIN_FALLIDO",
                         null,
                         "Intento de inicio de sesión rechazado para " + attemptedUsername,
-                        "Credenciales incorrectas",
+                        reason != null ? reason : "Credenciales incorrectas",
                         LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
                 ));
             }

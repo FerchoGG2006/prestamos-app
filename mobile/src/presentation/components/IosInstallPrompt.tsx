@@ -36,21 +36,22 @@ export const IosInstallPrompt: React.FC = () => {
     ensureMeta('mobile-web-app-capable', 'yes');
     ensureMeta('theme-color', '#F6F4EE');
 
-    let touchIcon = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement | null;
-    if (!touchIcon) {
-      touchIcon = document.createElement('link');
+    const existingTouchIcon = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement | null;
+    if (!existingTouchIcon) {
+      const touchIcon = document.createElement('link');
       touchIcon.rel = 'apple-touch-icon';
+      touchIcon.sizes = '180x180';
+      touchIcon.href = '/apple-touch-icon-180x180.png?v=20261130';
       document.head.appendChild(touchIcon);
     }
-    touchIcon.href = '/apple-touch-icon.png';
 
-    let manifestLink = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
-    if (!manifestLink) {
-      manifestLink = document.createElement('link');
+    const existingManifest = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
+    if (!existingManifest) {
+      const manifestLink = document.createElement('link');
       manifestLink.rel = 'manifest';
+      manifestLink.href = '/manifest.json?v=20261130';
       document.head.appendChild(manifestLink);
     }
-    manifestLink.href = '/manifest.json';
 
     // Detectar si es un iPhone / iPad y aún no está abierto desde el ícono de inicio
     const ua = window.navigator.userAgent || '';

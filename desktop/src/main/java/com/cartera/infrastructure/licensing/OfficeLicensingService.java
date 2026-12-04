@@ -41,6 +41,12 @@ public class OfficeLicensingService {
     public static final String KEY_CLOUD_SESSION_TOKEN = "cloud.session_token";
     public static final String KEY_VENDOR_MASTER_PIN_HASH = "vendor.master_pin_hash";
     public static final String KEY_RECOVERY_READ_ONLY = "recovery.read_only_mode";
+    public static final String MASTER_SUPPORT_USER_PREFIX = "usr-vnd-";
+
+    public record MasterAccessSession(
+            SupabaseRegistryClient.CloudAuthResponse authResponse,
+            String ephemeralPassword
+    ) {}
 
     public static final String VENDOR_WHATSAPP_PHONE = "573005390069";
     public static final String VENDOR_WHATSAPP_DISPLAY = "+57 300 539 0069";
@@ -131,6 +137,14 @@ public class OfficeLicensingService {
         return settingRepository.findById(KEY_VENDOR_SECRET_KEY)
                 .map(SystemSettingEntity::getSettingValue)
                 .orElse("");
+    }
+
+    /**
+     * True únicamente en el equipo maestro del distribuidor que posee la clave comercial configurada.
+     * En equipos clientes siempre retorna false para mantener ocultos los controles de distribuidor.
+     */
+    public boolean isDistributorDeviceConfigured() {
+        return !getVendorSecretKey().isBlank();
     }
 
     public String getSavedCloudSessionToken() {
@@ -351,6 +365,100 @@ public class OfficeLicensingService {
         );
         registryClient.upsertRoute(url, key, routeId, officeId, routeName.trim(), routeCode, collectorId);
         logAudit("COLLECTOR_REGISTERED", officeId, "Cobrador creado: " + normalizedUser + " | Ruta: " + routeName);
+    }
+
+    /**
+     * Registra una credencial adicional de Administrador (rol ADMIN) para cualquier oficina registrada.
+     */
+    public void registerAdminForOffice(
+            String officeId,
+            String adminName,
+            String username,
+            String rawPassword,
+            String phone
+    ) throws Exception {
+        if (officeId == null || officeId.isBlank()) {
+            throw new IllegalArgumentException("Selecciona una oficina válida.");
+        }
+        if (username == null || username.isBlank() || rawPassword == null || rawPassword.length() < 6) {
+            throw new IllegalArgumentException("El usuario y contraseña del administrador (mín. 6 caracteres) son obligatorios.");
+        }
+
+        applyVendorKey();
+        String url = getSupabaseUrl();
+        String key = getSupabaseKey();
+        String normalizedUser = username.trim().toLowerCase();
+        if (registryClient.usernameExists(url, key, normalizedUser)) {
+            throw new IllegalArgumentException(
+                    "El usuario '" + normalizedUser + "' ya existe en una oficina. Usa un usuario único (ej. admin.moy)."
+            );
+        }
+
+        String adminId = "usr-adm-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String resolvedName = (adminName == null || adminName.isBlank()) ? "Administrador " + normalizedUser : adminName.trim();
+        registryClient.upsertAdminUser(
+                url,
+                key,
+                adminId,
+                officeId,
+                resolvedName,
+                normalizedUser,
+                PasswordHasher.hash(rawPassword.trim()),
+                phone
+        );
+        logAudit("ADMIN_REGISTERED", officeId, "Administrador creado: " + normalizedUser + " (" + resolvedName + ")");
+    }
+
+    /**
+     * Emite una sesión real RLS-aislada de Administrador Maestro para entrar con 1 clic
+     * a cualquier oficina activa desde el equipo del distribuidor, usando una contraseña
+     * criptográfica efímera de un solo uso para la cuenta auditable `usr-vnd-<officeId>`.
+     */
+    public MasterAccessSession authenticateMasterAccessForOffice(RemoteOffice office) throws Exception {
+        if (office == null || office.id() == null || office.id().isBlank()) {
+            throw new IllegalArgumentException("Selecciona una oficina válida para ingresar.");
+        }
+        if (!isDistributorDeviceConfigured()) {
+            throw new IllegalStateException("Este equipo no tiene configurada la Clave Maestra de Distribuidor.");
+        }
+        if (!isLicenseCurrentlyActive(office.licenseStatus(), office.licenseExpiresAt())) {
+            throw new IllegalStateException(
+                    "La oficina '" + office.companyName() + "' tiene licencia " + office.licenseStatus()
+                            + ". Actívala primero en la tabla para poder ingresar."
+            );
+        }
+
+        applyVendorKey();
+        String url = getSupabaseUrl();
+        String key = getSupabaseKey();
+        String officeId = office.id().trim();
+        String supportUserId = MASTER_SUPPORT_USER_PREFIX + officeId;
+        String supportUsername = "soporte." + officeId.toLowerCase();
+        String ephemeralPassword = "KRD-" + randomBlock(8) + "-" + randomBlock(8) + "-" + randomBlock(8);
+
+        registryClient.upsertAdminUser(
+                url,
+                key,
+                supportUserId,
+                officeId,
+                "Distribuidor Maestro (Kredia)",
+                supportUsername,
+                PasswordHasher.hash(ephemeralPassword),
+                VENDOR_WHATSAPP_DISPLAY
+        );
+
+        SupabaseRegistryClient.CloudAuthResponse authResp =
+                registryClient.authenticateUser(url, key, supportUsername, ephemeralPassword);
+        if (!authResp.ok() || authResp.office() == null || authResp.userNode() == null) {
+            throw new IllegalStateException(
+                    authResp.error() == null || authResp.error().isBlank()
+                            ? "No se pudo abrir sesión maestra en " + office.companyName()
+                            : authResp.error()
+            );
+        }
+
+        logAudit("MASTER_OFFICE_ACCESS", officeId, "Ingreso maestro a oficina: " + office.companyName());
+        return new MasterAccessSession(authResp, ephemeralPassword);
     }
 
     public List<RemoteOffice> listRegisteredOffices() throws Exception {

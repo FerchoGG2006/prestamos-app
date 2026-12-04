@@ -4,7 +4,9 @@ import com.cartera.infrastructure.persistence.entity.AppUserEntity;
 import com.cartera.infrastructure.persistence.entity.AuditLogEntity;
 import com.cartera.infrastructure.persistence.repository.AppUserRepository;
 import com.cartera.infrastructure.persistence.repository.AuditLogRepository;
+import com.cartera.infrastructure.security.ForensicEvidenceService;
 import com.cartera.ui.util.UiLabels;
+import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -15,14 +17,19 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
+import java.io.File;
+import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Visor de auditoría y trazabilidad en tiempo real.
@@ -39,6 +46,19 @@ public class AuditView extends VBox {
     private final TableView<AuditLogEntity> table = new TableView<>();
     private final Label lblCount = new Label();
     private Map<String, String> userNameCache = new HashMap<>();
+    private ForensicEvidenceService forensicEvidenceService;
+    private Stage ownerStage;
+    private Button btnExportForensic;
+
+    public void setForensicEvidenceService(ForensicEvidenceService service, Stage ownerStage) {
+        this.forensicEvidenceService = service;
+        this.ownerStage = ownerStage;
+        if (btnExportForensic != null) {
+            boolean enabled = service != null;
+            btnExportForensic.setVisible(enabled);
+            btnExportForensic.setManaged(enabled);
+        }
+    }
 
     public AuditView(AuditLogRepository auditLogRepository) {
         this(auditLogRepository, null, false);
@@ -79,11 +99,18 @@ public class AuditView extends VBox {
             }
         });
 
+        btnExportForensic = UiLabels.keepFullText(new Button("Exportar Evidencia Forense (.zip)"));
+        btnExportForensic.getStyleClass().add("btn-primary");
+        btnExportForensic.setVisible(forensicEvidenceService != null);
+        btnExportForensic.setManaged(forensicEvidenceService != null);
+        btnExportForensic.setOnAction(e -> openForensicExportDialog());
+
+        Button btnVerifyForensic = UiLabels.keepFullText(new Button("Verificar Paquete Forense"));
+        btnVerifyForensic.getStyleClass().add("btn-secondary");
+        btnVerifyForensic.setOnAction(e -> verifyForensicBundleDialog());
+
         if (embedded) {
-            HBox top = new HBox(12);
-            top.setAlignment(Pos.CENTER_LEFT);
-            HBox.setHgrow(searchField, Priority.ALWAYS);
-            top.getChildren().addAll(searchField, btnDetail);
+            FlowPane top = UiLabels.actionFlow(10, 8, searchField, btnDetail, btnExportForensic, btnVerifyForensic);
             getChildren().add(top);
         } else {
             VBox top = new VBox(10);
@@ -99,7 +126,7 @@ public class AuditView extends VBox {
             btnRefresh.getStyleClass().add("btn-secondary");
             btnRefresh.setOnAction(e -> refresh());
 
-            FlowPane controls = UiLabels.actionFlow(10, 8, searchField, btnDetail, btnRefresh);
+            FlowPane controls = UiLabels.actionFlow(10, 8, searchField, btnDetail, btnExportForensic, btnVerifyForensic, btnRefresh);
             top.getChildren().addAll(titleBox, controls);
             getChildren().add(top);
         }
@@ -304,5 +331,109 @@ public class AuditView extends VBox {
                 .toList();
         logList.setAll(list);
         applyFilterAndCount();
+    }
+
+    public void openForensicExportDialog() {
+        if (forensicEvidenceService == null) {
+            Alert warn = new Alert(Alert.AlertType.WARNING, "El servicio de evidencia forense no está disponible.");
+            if (ownerStage != null) warn.initOwner(ownerStage);
+            warn.showAndWait();
+            return;
+        }
+        Dialog<ButtonType> dialog = new Dialog<>();
+        if (ownerStage != null) dialog.initOwner(ownerStage);
+        dialog.setTitle("Exportar Paquete de Evidencia Forense");
+        dialog.setHeaderText("Consolida auditoría, integridad del libro mayor, alertas antifraude y KRI con manifiesto SHA-256.");
+
+        ButtonType btnGen = new ButtonType("Elegir Destino y Exportar", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(btnGen, ButtonType.CANCEL);
+
+        DatePicker dpFrom = new DatePicker(LocalDate.now().minusDays(30));
+        DatePicker dpTo = new DatePicker(LocalDate.now());
+        TextField txtReason = new TextField();
+        txtReason.setPromptText("Ej. Investigación de descuadre en ruta / Soporte incidente Ley 1273");
+        Label lblErr = new Label();
+        lblErr.setStyle("-fx-text-fill: #dc2626; -fx-font-size: 11px;");
+
+        VBox box = new VBox(8,
+                new Label("Fecha Inicial:"), dpFrom,
+                new Label("Fecha Final:"), dpTo,
+                new Label("Motivo del expediente forense (obligatorio):"), txtReason,
+                lblErr
+        );
+        box.setPadding(new Insets(10));
+        box.setPrefWidth(460);
+        dialog.getDialogPane().setContent(box);
+
+        Button okBtn = (Button) dialog.getDialogPane().lookupButton(btnGen);
+        okBtn.addEventFilter(javafx.event.ActionEvent.ACTION, ev -> {
+            if (txtReason.getText() == null || txtReason.getText().isBlank()) {
+                lblErr.setText("Debe indicar el motivo del expediente forense.");
+                ev.consume();
+            } else if (dpFrom.getValue() != null && dpTo.getValue() != null && dpFrom.getValue().isAfter(dpTo.getValue())) {
+                lblErr.setText("La fecha inicial no puede ser posterior a la final.");
+                ev.consume();
+            }
+        });
+
+        Optional<ButtonType> chosenBtn = dialog.showAndWait();
+        if (chosenBtn.isEmpty() || chosenBtn.get() != btnGen) return;
+
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Guardar Paquete de Evidencia Forense (.zip)");
+        chooser.setInitialFileName("evidencia-forense-" + LocalDate.now() + ".zip");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Paquete de Evidencia Forense (*.zip)", "*.zip"));
+        File chosen = chooser.showSaveDialog(ownerStage);
+        if (chosen == null) return;
+
+        Path target = chosen.getName().toLowerCase(Locale.ROOT).endsWith(".zip")
+                ? chosen.toPath()
+                : chosen.toPath().resolveSibling(chosen.getName() + ".zip");
+        LocalDate from = dpFrom.getValue();
+        LocalDate to = dpTo.getValue();
+        String reason = txtReason.getText().trim();
+
+        Thread t = new Thread(() -> {
+            try {
+                var res = forensicEvidenceService.exportEvidenceBundle(target, from, to, reason);
+                Platform.runLater(() -> {
+                    refresh();
+                    Alert ok = new Alert(Alert.AlertType.INFORMATION);
+                    if (ownerStage != null) ok.initOwner(ownerStage);
+                    ok.setTitle("Evidencia Forense Generada");
+                    ok.setHeaderText("Expediente " + res.exportId() + " exportado y sellado con SHA-256");
+                    ok.setContentText("Archivo: " + res.targetFile()
+                            + "\nEventos de auditoría: " + res.auditEventsCount()
+                            + "\nAlertas antifraude incluidas: " + res.fraudAlertsCount()
+                            + "\nLibro mayor verificado: " + (res.ledgerVerified() ? "SÍ" : "ALTERADO")
+                            + "\nRoot SHA-256: " + res.bundleRootHash());
+                    ok.showAndWait();
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    Alert err = new Alert(Alert.AlertType.ERROR, "Error generando evidencia forense: " + ex.getMessage());
+                    if (ownerStage != null) err.initOwner(ownerStage);
+                    err.showAndWait();
+                });
+            }
+        }, "kredia-forensic-export");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void verifyForensicBundleDialog() {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Seleccionar Paquete de Evidencia Forense (.zip)");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Paquete de Evidencia (*.zip)", "*.zip"));
+        File source = chooser.showOpenDialog(ownerStage);
+        if (source == null) return;
+
+        var res = ForensicEvidenceService.verifyEvidenceBundle(source.toPath());
+        Alert alert = new Alert(res.valid() ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR);
+        if (ownerStage != null) alert.initOwner(ownerStage);
+        alert.setTitle("Verificación de Cadena de Custodia SHA-256");
+        alert.setHeaderText(res.valid() ? "PAQUETE FORENSE ÍNTEGRO Y VERIFICADO" : "ALERTA: PAQUETE FORENSE ALTERADO O INVÁLIDO");
+        alert.setContentText(res.summary() + (res.bundleRootHash().isBlank() ? "" : "\n\nRoot SHA-256:\n" + res.bundleRootHash()));
+        alert.showAndWait();
     }
 }

@@ -2,6 +2,8 @@ package com.cartera.ui.views;
 
 import com.cartera.infrastructure.licensing.OfficeLicensingService;
 import com.cartera.infrastructure.licensing.SupabaseRegistryClient.RemoteOffice;
+import com.cartera.infrastructure.security.UserSession;
+import com.cartera.sync.application.DesktopCloudSyncService;
 import com.cartera.ui.util.UiLabels;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
@@ -18,16 +20,20 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Panel Comercial del Vendedor (JavaFX 21):
  * Permite registrar oficinas compradoras, emitir códigos de activación únicos,
- * administrar el estado de licencias (ACTIVE / SUSPENDED / EXPIRED) y respaldar/vincular
- * la oficina actual (ej. Inversiones FBV).
+ * administrar el estado de licencias (ACTIVE / SUSPENDED / EXPIRED), crear administradores
+ * o cobradores en cualquier oficina, entrar con 1 clic a cualquier oficina activa
+ * y respaldar/vincular la oficina actual (ej. Inversiones FBV).
  */
 public class VendorLicensingDialog {
 
     private final OfficeLicensingService licensingService;
+    private final DesktopCloudSyncService cloudSyncService;
+    private final Consumer<UserSession> onOfficeEntered;
     private final Stage owner;
     private Stage activeModal;
 
@@ -36,8 +42,19 @@ public class VendorLicensingDialog {
     private final Label lblStatus = new Label();
 
     public VendorLicensingDialog(Stage owner, OfficeLicensingService licensingService) {
+        this(owner, licensingService, null, null);
+    }
+
+    public VendorLicensingDialog(
+            Stage owner,
+            OfficeLicensingService licensingService,
+            DesktopCloudSyncService cloudSyncService,
+            Consumer<UserSession> onOfficeEntered
+    ) {
         this.owner = owner;
         this.licensingService = licensingService;
+        this.cloudSyncService = cloudSyncService;
+        this.onOfficeEntered = onOfficeEntered;
     }
 
     public void show() {
@@ -85,7 +102,7 @@ public class VendorLicensingDialog {
         scroll.setFitToWidth(true);
         scroll.setStyle("-fx-background-color: #f8fafc;");
 
-        Scene scene = new Scene(scroll, 860, 720);
+        Scene scene = new Scene(scroll, 980, 740);
         modal.setScene(scene);
         modal.setOnShown(ev -> {
             modal.toFront();
@@ -252,10 +269,11 @@ public class VendorLicensingDialog {
                     Platform.runLater(() -> {
                         btnCreate.setDisable(false);
                         btnCreate.setText("Registrar Oficina y Generar Código");
+                        String normalizedAdminUser = adminUser == null ? "" : adminUser.trim().toLowerCase();
                         copyToClipboard(created.activationCode());
                         lblStatus.setText("Oficina creada: " + created.companyName()
-                                + " | ID: " + created.id()
-                                + " | Código: " + created.activationCode() + " (copiado al portapapeles)");
+                                + " | Usuario Admin: " + normalizedAdminUser
+                                + " | Código: " + created.activationCode());
                         txtCompany.clear();
                         txtOwner.clear();
                         txtCity.clear();
@@ -265,6 +283,7 @@ public class VendorLicensingDialog {
                         txtAdminPass.clear();
                         txtExpires.clear();
                         refreshOffices();
+                        showCreatedOfficeSummary(created, normalizedAdminUser, adminPass);
                     });
                 } catch (Exception ex) {
                     Platform.runLater(() -> {
@@ -354,27 +373,58 @@ public class VendorLicensingDialog {
     private VBox buildOfficesTableCard() {
         TableColumn<RemoteOffice, String> colId = new TableColumn<>("ID Inmutable");
         colId.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().id()));
-        colId.setPrefWidth(130);
+        colId.setPrefWidth(120);
 
         TableColumn<RemoteOffice, String> colName = new TableColumn<>("Oficina");
         colName.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().companyName()));
-        colName.setPrefWidth(170);
+        colName.setPrefWidth(175);
+
+        TableColumn<RemoteOffice, String> colOwner = new TableColumn<>("Dueño");
+        colOwner.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().ownerName() == null ? "" : c.getValue().ownerName()));
+        colOwner.setPrefWidth(135);
+
+        TableColumn<RemoteOffice, String> colCity = new TableColumn<>("Ciudad");
+        colCity.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().city() == null ? "" : c.getValue().city()));
+        colCity.setPrefWidth(100);
 
         TableColumn<RemoteOffice, String> colCode = new TableColumn<>("Código Activación");
         colCode.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().activationCode()));
-        colCode.setPrefWidth(140);
+        colCode.setPrefWidth(130);
 
         TableColumn<RemoteOffice, String> colStatus = new TableColumn<>("Licencia");
         colStatus.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().licenseStatus()));
-        colStatus.setPrefWidth(95);
+        colStatus.setPrefWidth(90);
 
         TableColumn<RemoteOffice, String> colPlan = new TableColumn<>("Plan");
         colPlan.setCellValueFactory(c -> new SimpleStringProperty(c.getValue().licensePlan()));
-        colPlan.setPrefWidth(90);
+        colPlan.setPrefWidth(85);
 
-        table.getColumns().setAll(List.of(colId, colName, colCode, colStatus, colPlan));
+        table.getColumns().setAll(List.of(colId, colName, colOwner, colCity, colCode, colStatus, colPlan));
         table.setItems(offices);
         table.setPrefHeight(220);
+
+        Button btnEnterOffice = new Button("Entrar a esta Oficina");
+        btnEnterOffice.setStyle("-fx-background-color: #059669; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 6; -fx-padding: 7 14; -fx-cursor: hand;");
+        boolean canSwitchOffice = cloudSyncService != null && onOfficeEntered != null;
+        btnEnterOffice.setDisable(!canSwitchOffice);
+        btnEnterOffice.setOnAction(e -> {
+            RemoteOffice sel = table.getSelectionModel().getSelectedItem();
+            if (sel == null) {
+                showError("Selecciona primero una oficina en la tabla para ingresar.");
+                return;
+            }
+            enterOfficeDirectly(sel, btnEnterOffice);
+        });
+
+        table.setRowFactory(tv -> {
+            TableRow<RemoteOffice> row = new TableRow<>();
+            row.setOnMouseClicked(ev -> {
+                if (ev.getClickCount() == 2 && !row.isEmpty() && canSwitchOffice) {
+                    enterOfficeDirectly(row.getItem(), btnEnterOffice);
+                }
+            });
+            return row;
+        });
 
         Button btnRefresh = new Button("Actualizar");
         btnRefresh.setOnAction(e -> refreshOffices());
@@ -458,6 +508,17 @@ public class VendorLicensingDialog {
             worker.start();
         });
 
+        Button btnAddAdmin = new Button("Crear / Agregar Admin");
+        btnAddAdmin.setStyle("-fx-background-color: #0284c7; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 6;");
+        btnAddAdmin.setOnAction(e -> {
+            RemoteOffice sel = table.getSelectionModel().getSelectedItem();
+            if (sel == null) {
+                showError("Selecciona primero una oficina en la tabla.");
+                return;
+            }
+            openAddAdminDialog(sel);
+        });
+
         Button btnAddCollector = new Button("Crear Cobrador / Ruta");
         btnAddCollector.setStyle("-fx-background-color: #0d9488; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 6;");
         btnAddCollector.setOnAction(e -> {
@@ -469,13 +530,165 @@ public class VendorLicensingDialog {
             openAddCollectorDialog(sel);
         });
 
-        FlowPane actions = UiLabels.actionFlow(8, 8, btnRefresh, btnAddCollector, btnCopy, btnSuspend, btnRegen);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnEnterOffice, btnAddAdmin, btnAddCollector, btnRefresh, btnCopy, btnSuspend, btnRegen);
 
-        VBox box = new VBox(8, new Label("3. Oficinas Registradas"), table, actions);
+        VBox box = new VBox(8, new Label("3. Oficinas Registradas (doble clic o 'Entrar a esta Oficina' para acceder con control total)"), table, actions);
         box.setPadding(new Insets(10));
         box.setStyle("-fx-background-color: white; -fx-border-color: #e2e8f0; -fx-border-radius: 10; -fx-background-radius: 10;");
         VBox.setVgrow(table, Priority.ALWAYS);
         return box;
+    }
+
+    private void showCreatedOfficeSummary(RemoteOffice office, String adminUsername, String adminPassword) {
+        String shareable = "Oficina: " + office.companyName()
+                + "\nID: " + office.id()
+                + "\nUsuario Admin: " + adminUsername
+                + "\nContraseña: " + (adminPassword == null ? "" : adminPassword)
+                + "\nCódigo de Activación: " + office.activationCode();
+
+        Alert dlg = new Alert(Alert.AlertType.INFORMATION);
+        Stage parent = activeModal != null ? activeModal : owner;
+        if (parent != null) dlg.initOwner(parent);
+        dlg.initModality(Modality.APPLICATION_MODAL);
+        dlg.setTitle("Oficina Registrada Correctamente");
+        dlg.setHeaderText("Credenciales listas para " + office.companyName());
+        dlg.setContentText(shareable + "\n\nGuarda o copia estos datos exactos para ingresar.");
+
+        ButtonType btnCopyCreds = new ButtonType("Copiar Credenciales", ButtonBar.ButtonData.OTHER);
+        ButtonType btnEnterNow = new ButtonType("Entrar a esta Oficina", ButtonBar.ButtonData.OK_DONE);
+        ButtonType btnClose = new ButtonType("Cerrar", ButtonBar.ButtonData.CANCEL_CLOSE);
+        if (cloudSyncService != null && onOfficeEntered != null) {
+            dlg.getButtonTypes().setAll(btnEnterNow, btnCopyCreds, btnClose);
+        } else {
+            dlg.getButtonTypes().setAll(btnCopyCreds, btnClose);
+        }
+        dlg.showAndWait().ifPresent(chosen -> {
+            if (chosen == btnCopyCreds) {
+                copyToClipboard(shareable);
+                lblStatus.setText("Credenciales completas de " + office.companyName() + " copiadas al portapapeles.");
+            } else if (chosen == btnEnterNow) {
+                enterOfficeDirectly(office, null);
+            }
+        });
+    }
+
+    private void enterOfficeDirectly(RemoteOffice office, Button triggerBtn) {
+        if (cloudSyncService == null || onOfficeEntered == null) {
+            showError("El cambio directo de oficina no está disponible en este contexto.");
+            return;
+        }
+        if (triggerBtn != null) {
+            triggerBtn.setDisable(true);
+            triggerBtn.setText("Ingresando...");
+        }
+        lblStatus.setText("Sincronizando oficina actual y entrando a " + office.companyName() + "...");
+
+        Thread worker = new Thread(() -> {
+            DesktopCloudSyncService.AuthResult result = cloudSyncService.enterOfficeAsMaster(office);
+            Platform.runLater(() -> {
+                if (triggerBtn != null) {
+                    triggerBtn.setDisable(false);
+                    triggerBtn.setText("Entrar a esta Oficina");
+                }
+                if (result.ok() && result.session() != null) {
+                    lblStatus.setText("Sesión maestra abierta en " + office.companyName());
+                    if (activeModal != null) {
+                        activeModal.close();
+                    }
+                    onOfficeEntered.accept(result.session());
+                } else {
+                    lblStatus.setText("No se pudo entrar a " + office.companyName());
+                    showError(result.message() != null && !result.message().isBlank()
+                            ? result.message()
+                            : "No se pudo abrir la oficina seleccionada.");
+                }
+            });
+        }, "kredia-vendor-enter-office");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void openAddAdminDialog(RemoteOffice office) {
+        Dialog<Boolean> dlg = new Dialog<>();
+        Stage parent = activeModal != null ? activeModal : owner;
+        if (parent != null) {
+            dlg.initOwner(parent);
+        }
+        dlg.initModality(Modality.APPLICATION_MODAL);
+        dlg.setTitle("Crear Administrador — " + office.companyName());
+        dlg.setHeaderText("Agrega un usuario Administrador (acceso total) para " + office.companyName());
+        ButtonType okBtn = new ButtonType("Crear Admin", ButtonBar.ButtonData.OK_DONE);
+        dlg.getDialogPane().getButtonTypes().addAll(okBtn, ButtonType.CANCEL);
+
+        TextField txtAdminName = new TextField();
+        txtAdminName.setPromptText("Ej. Administrador " + office.companyName());
+        TextField txtUser = new TextField();
+        txtUser.setPromptText("Usuario único (ej. admin.moy)");
+        PasswordField txtPass = new PasswordField();
+        txtPass.setPromptText("Contraseña (mín. 6 caracteres)");
+        TextField txtPhone = new TextField();
+        txtPhone.setPromptText("Teléfono (opcional)");
+
+        GridPane g = new GridPane();
+        g.setHgap(10);
+        g.setVgap(8);
+        g.addRow(0, new Label("Nombre Admin:"), txtAdminName);
+        g.addRow(1, new Label("Usuario único:"), txtUser);
+        g.addRow(2, new Label("Contraseña:"), txtPass);
+        g.addRow(3, new Label("Teléfono:"), txtPhone);
+        Label lblDlgFeedback = new Label();
+        lblDlgFeedback.setWrapText(true);
+        lblDlgFeedback.setStyle("-fx-text-fill: #dc2626; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+        lblDlgFeedback.setVisible(false);
+        lblDlgFeedback.setManaged(false);
+
+        VBox content = new VBox(10, g, lblDlgFeedback);
+        dlg.getDialogPane().setContent(content);
+
+        Button okNode = (Button) dlg.getDialogPane().lookupButton(okBtn);
+        okNode.addEventFilter(javafx.event.ActionEvent.ACTION, ev -> {
+            ev.consume();
+            String aName = txtAdminName.getText();
+            String user = txtUser.getText();
+            String pass = txtPass.getText();
+            String phone = txtPhone.getText();
+
+            if (user == null || user.isBlank() || pass == null || pass.length() < 6) {
+                lblDlgFeedback.setText("Completa usuario único y contraseña (mín. 6 caracteres).");
+                lblDlgFeedback.setVisible(true);
+                lblDlgFeedback.setManaged(true);
+                return;
+            }
+
+            okNode.setDisable(true);
+            okNode.setText("Creando...");
+            lblDlgFeedback.setVisible(false);
+            lblDlgFeedback.setManaged(false);
+
+            Thread worker = new Thread(() -> {
+                try {
+                    licensingService.registerAdminForOffice(office.id(), aName, user, pass, phone);
+                    Platform.runLater(() -> {
+                        String normUser = user.trim().toLowerCase();
+                        copyToClipboard("Oficina: " + office.companyName() + "\nUsuario Admin: " + normUser + "\nContraseña: " + pass);
+                        lblStatus.setText("Admin '" + normUser + "' creado en " + office.companyName() + " (credenciales copiadas)");
+                        dlg.setResult(Boolean.TRUE);
+                        dlg.close();
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        okNode.setDisable(false);
+                        okNode.setText("Crear Admin");
+                        lblDlgFeedback.setText(ex.getMessage() != null ? ex.getMessage() : "Error creando administrador.");
+                        lblDlgFeedback.setVisible(true);
+                        lblDlgFeedback.setManaged(true);
+                    });
+                }
+            }, "kredia-vendor-add-admin");
+            worker.setDaemon(true);
+            worker.start();
+        });
+        dlg.showAndWait();
     }
 
     private void openAddCollectorDialog(RemoteOffice office) {

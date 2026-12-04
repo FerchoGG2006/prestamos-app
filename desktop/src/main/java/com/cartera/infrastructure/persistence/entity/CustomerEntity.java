@@ -57,6 +57,21 @@ public class CustomerEntity {
     @Column(name = "created_at", nullable = false)
     private String createdAt;
 
+    @Column(name = "habeas_data_accepted_at")
+    private String habeasDataAcceptedAt;
+
+    @Column(name = "habeas_data_policy_version")
+    private String habeasDataPolicyVersion;
+
+    @Column(name = "habeas_data_evidence")
+    private String habeasDataEvidence;
+
+    @Column(name = "is_anonymized")
+    private Integer anonymized = 0;
+
+    @Column(name = "anonymized_at")
+    private String anonymizedAt;
+
     public CustomerEntity() {}
 
     public CustomerEntity(String id, String fullName, String documentNumber, String phone, String altPhone,
@@ -111,4 +126,14 @@ public class CustomerEntity {
     public void setOrderIndex(Integer orderIndex) { this.orderIndex = orderIndex != null ? orderIndex : 0; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+    public String getHabeasDataAcceptedAt() { return habeasDataAcceptedAt; }
+    public void setHabeasDataAcceptedAt(String habeasDataAcceptedAt) { this.habeasDataAcceptedAt = habeasDataAcceptedAt; }
+    public String getHabeasDataPolicyVersion() { return habeasDataPolicyVersion; }
+    public void setHabeasDataPolicyVersion(String habeasDataPolicyVersion) { this.habeasDataPolicyVersion = habeasDataPolicyVersion; }
+    public String getHabeasDataEvidence() { return habeasDataEvidence; }
+    public void setHabeasDataEvidence(String habeasDataEvidence) { this.habeasDataEvidence = habeasDataEvidence; }
+    public boolean isAnonymized() { return Integer.valueOf(1).equals(anonymized); }
+    public void setAnonymized(boolean anonymized) { this.anonymized = anonymized ? 1 : 0; }
+    public String getAnonymizedAt() { return anonymizedAt; }
+    public void setAnonymizedAt(String anonymizedAt) { this.anonymizedAt = anonymizedAt; }
 }

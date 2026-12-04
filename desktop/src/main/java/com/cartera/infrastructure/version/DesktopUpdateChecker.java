@@ -36,8 +36,26 @@ public class DesktopUpdateChecker {
             String downloadUrl,
             String releaseNotes,
             boolean updateAvailable,
-            boolean mandatory
+            boolean mandatory,
+            String coreJarSignatureEd25519
     ) {
+        public UpdateInfo(
+                String currentVersion,
+                String latestVersion,
+                String minVersion,
+                String minShellVersion,
+                String coreJarUrl,
+                String coreJarSha256,
+                long coreJarSizeBytes,
+                String downloadUrl,
+                String releaseNotes,
+                boolean updateAvailable,
+                boolean mandatory
+        ) {
+            this(currentVersion, latestVersion, minVersion, minShellVersion, coreJarUrl, coreJarSha256,
+                    coreJarSizeBytes, downloadUrl, releaseNotes, updateAvailable, mandatory, "");
+        }
+
         /**
          * Indica si esta actualización puede aplicarse mediante parche rápido OTA (~1.6 MB)
          * sobre el instalador base actualmente instalado, sin descargar un nuevo .exe.
@@ -124,6 +142,7 @@ public class DesktopUpdateChecker {
                     ? installerUrl
                     : root.path("download_url").asText("").trim();
             String releaseNotes = root.path("release_notes").asText("").trim();
+            String signatureEd25519 = root.path("core_jar_signature_ed25519").asText("").trim();
             String current = (installedVersion == null || installedVersion.isBlank())
                     ? AppVersion.CURRENT : installedVersion.trim();
 
@@ -132,7 +151,7 @@ public class DesktopUpdateChecker {
             return Optional.of(new UpdateInfo(
                     current, latest, minVersion, minShellVersion,
                     coreJarUrl, coreJarSha256, coreJarSize,
-                    downloadUrl, releaseNotes, available, mandatory
+                    downloadUrl, releaseNotes, available, mandatory, signatureEd25519
             ));
         } catch (Exception ex) {
             LOG.debug("Error interpretando manifiesto de versión: {}", ex.getMessage());

@@ -133,6 +133,64 @@ public class ExcelReportExporter {
         }
     }
 
+    /**
+     * Exporta el Libro Diario de Partida Doble y el Balance de Prueba bajo Plan Único de Cuentas (PUC)
+     * en formato CSV UTF-8 con BOM, listo para importar en Excel, Siigo o Alegra.
+     */
+    public Path exportPucJournalCsv(
+            Path destinationPath,
+            com.cartera.ledger.application.DoubleEntryAccountingService accountingService,
+            String officeId
+    ) {
+        try {
+            var lines = accountingService != null ? accountingService.listJournalLines(officeId) : List.<com.cartera.ledger.application.DoubleEntryAccountingService.JournalLine>of();
+            var tb = accountingService != null ? accountingService.computeTrialBalance(officeId) : null;
+
+            StringBuilder sb = new StringBuilder();
+            sb.append('\uFEFF'); // BOM UTF-8 para Excel en español
+            sb.append("FECHA;ASIENTO_ID;TIPO_EVENTO;CUENTA_PUC;NOMBRE_CUENTA;DEBITO;CREDITO;DETALLE\n");
+            for (var line : lines) {
+                sb.append(csvCell(line.occurredAt())).append(';')
+                        .append(csvCell(line.entryId())).append(';')
+                        .append(csvCell(line.eventType())).append(';')
+                        .append(csvCell(line.accountCode())).append(';')
+                        .append(csvCell(line.accountName())).append(';')
+                        .append(line.debit().toPlainString()).append(';')
+                        .append(line.credit().toPlainString()).append(';')
+                        .append(csvCell(line.memo())).append('\n');
+            }
+            sb.append('\n');
+            sb.append("BALANCE_DE_PRUEBA_PUC;CUENTA;NOMBRE_CUENTA;TOTAL_DEBITOS;TOTAL_CREDITOS;SALDO_NETO;ESTADO\n");
+            if (tb != null) {
+                for (var acct : tb.accounts()) {
+                    sb.append("BALANCE;")
+                            .append(csvCell(acct.accountCode())).append(';')
+                            .append(csvCell(acct.accountName())).append(';')
+                            .append(acct.totalDebit().toPlainString()).append(';')
+                            .append(acct.totalCredit().toPlainString()).append(';')
+                            .append(acct.netBalance().toPlainString()).append(';')
+                            .append(tb.balanced() ? "CUADRADO" : "DESCUADRADO").append('\n');
+                }
+                sb.append("TOTALES_GENERALES;;;")
+                        .append(tb.totalDebits().toPlainString()).append(';')
+                        .append(tb.totalCredits().toPlainString()).append(';')
+                        .append(tb.totalDebits().subtract(tb.totalCredits()).toPlainString()).append(';')
+                        .append(tb.balanced() ? "CUADRADO" : "DESCUADRADO").append('\n');
+            }
+
+            java.nio.file.Files.writeString(destinationPath, sb.toString(), StandardCharsets.UTF_8);
+            return destinationPath;
+        } catch (IOException ex) {
+            throw new IllegalStateException("No se pudo exportar el Libro Diario PUC: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static String csvCell(String val) {
+        if (val == null) return "";
+        String cleaned = val.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"");
+        return cleaned.contains(";") ? "\"" + cleaned + "\"" : cleaned;
+    }
+
     private void writeZipEntry(ZipOutputStream zos, String name, String xmlContent) throws IOException {
         ZipEntry entry = new ZipEntry(name);
         zos.putNextEntry(entry);

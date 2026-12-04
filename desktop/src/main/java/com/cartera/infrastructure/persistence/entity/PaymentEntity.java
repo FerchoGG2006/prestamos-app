@@ -43,6 +43,15 @@ public class PaymentEntity {
     @Column(name = "annulment_reason")
     private String annulmentReason;
 
+    @Column(name = "geo_lat")
+    private Double geoLat;
+
+    @Column(name = "geo_lng")
+    private Double geoLng;
+
+    @Column(name = "geo_accuracy_m")
+    private Double geoAccuracyM;
+
     public PaymentEntity() {}
 
     public PaymentEntity(String id, String idempotencyKey, String loanId, String customerId, String collectorId,
@@ -85,4 +94,10 @@ public class PaymentEntity {
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getAnnulmentReason() { return annulmentReason; }
     public void setAnnulmentReason(String annulmentReason) { this.annulmentReason = annulmentReason; }
+    public Double getGeoLat() { return geoLat; }
+    public void setGeoLat(Double geoLat) { this.geoLat = geoLat; }
+    public Double getGeoLng() { return geoLng; }
+    public void setGeoLng(Double geoLng) { this.geoLng = geoLng; }
+    public Double getGeoAccuracyM() { return geoAccuracyM; }
+    public void setGeoAccuracyM(Double geoAccuracyM) { this.geoAccuracyM = geoAccuracyM; }
 }

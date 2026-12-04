@@ -188,4 +188,70 @@ class OfficeLicensingServiceTest {
         verify(registryClient).upsertRoute(eq("https://demo.supabase.co"), eq("anon-key"), anyString(), eq("off-123"), eq("Ruta 1 Norte"), anyString(), anyString());
         verify(registryClient).upsertUser(eq("https://demo.supabase.co"), eq("anon-key"), anyString(), eq("off-123"), eq("Pedro"), eq("ruta1.norte"), anyString(), eq("COBRADOR"), anyList(), eq("301"));
     }
+
+    @Test
+    void isDistributorDeviceConfiguredReflectsVendorSecretKey() {
+        Map<String, String> store = new HashMap<>();
+        OfficeLicensingService svc = createServiceWithInMemorySettings(store);
+        assertFalse(svc.isDistributorDeviceConfigured());
+
+        store.put(OfficeLicensingService.KEY_VENDOR_SECRET_KEY, "KRD-VND-TEST-KEY");
+        assertTrue(svc.isDistributorDeviceConfigured());
+    }
+
+    @Test
+    void registerAdminForOfficeValidatesUniquenessAndCreatesAdmin() throws Exception {
+        Map<String, String> store = new HashMap<>();
+        store.put(OfficeLicensingService.KEY_SUPABASE_URL, "https://demo.supabase.co");
+        store.put(OfficeLicensingService.KEY_SUPABASE_KEY, "anon-key");
+        store.put(OfficeLicensingService.KEY_VENDOR_SECRET_KEY, "KRD-VND-TEST");
+        when(registryClient.usernameExists("https://demo.supabase.co", "anon-key", "admin.moy")).thenReturn(false);
+        OfficeLicensingService svc = createServiceWithInMemorySettings(store);
+
+        svc.registerAdminForOffice("off-moy-1", "Jairo Guevara", "Admin.Moy", "ClaveMoy123", "3001234567");
+
+        verify(registryClient).upsertAdminUser(
+                eq("https://demo.supabase.co"),
+                eq("anon-key"),
+                startsWith("usr-adm-"),
+                eq("off-moy-1"),
+                eq("Jairo Guevara"),
+                eq("admin.moy"),
+                argThat(hash -> hash != null && !hash.equals("ClaveMoy123")),
+                eq("3001234567")
+        );
+    }
+
+    @Test
+    void authenticateMasterAccessCreatesEphemeralSessionAndRejectsSuspendedOffice() throws Exception {
+        Map<String, String> store = new HashMap<>();
+        store.put(OfficeLicensingService.KEY_SUPABASE_URL, "https://demo.supabase.co");
+        store.put(OfficeLicensingService.KEY_SUPABASE_KEY, "anon-key");
+        store.put(OfficeLicensingService.KEY_VENDOR_SECRET_KEY, "KRD-VND-TEST");
+        OfficeLicensingService svc = createServiceWithInMemorySettings(store);
+
+        RemoteOffice suspended = new RemoteOffice("off-susp", "Oficina Suspendida", "KRD-1", "SUSPENDED", "MONTHLY", null, "Juan", "", "");
+        assertThrows(IllegalStateException.class, () -> svc.authenticateMasterAccessForOffice(suspended));
+
+        RemoteOffice active = new RemoteOffice("off-moy-1", "Inversiones El Moy", "KRD-2", "ACTIVE", "LIFETIME", null, "Jairo", "", "Valledupar");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var userNode = mapper.createObjectNode().put("id", "usr-vnd-off-moy-1").put("username", "soporte.off-moy-1").put("role", "ADMIN");
+        when(registryClient.authenticateUser(eq("https://demo.supabase.co"), eq("anon-key"), eq("soporte.off-moy-1"), anyString()))
+                .thenReturn(new SupabaseRegistryClient.CloudAuthResponse(true, "", "tok-master-123", active, userNode));
+
+        var session = svc.authenticateMasterAccessForOffice(active);
+        assertTrue(session.authResponse().ok());
+        assertEquals("tok-master-123", session.authResponse().sessionToken());
+        assertTrue(session.ephemeralPassword().startsWith("KRD-"));
+        verify(registryClient).upsertAdminUser(
+                eq("https://demo.supabase.co"),
+                eq("anon-key"),
+                eq("usr-vnd-off-moy-1"),
+                eq("off-moy-1"),
+                eq("Distribuidor Maestro (Kredia)"),
+                eq("soporte.off-moy-1"),
+                anyString(),
+                eq(OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY)
+        );
+    }
 }

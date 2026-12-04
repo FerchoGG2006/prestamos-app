@@ -110,6 +110,8 @@ public class Customer360Dialog extends Stage {
     private final ComboBox<LoanEntity> cmbLoans = new ComboBox<>();
     private final TabPane tabPane = new TabPane();
     private final Label lblFeedback = new Label();
+    private final Label lblScoreSummary = new Label("Calculando puntaje interno...");
+    private final Label lblHabeasStatus = new Label("Sin autorización registrada");
 
     // Tab 1: Cuotas
     private final TableView<InstallmentEntity> installmentsTable = new TableView<>();
@@ -269,7 +271,8 @@ public class Customer360Dialog extends Stage {
         Tab tabPayments = new Tab("Historial de Pagos", buildPaymentsTab());
         Tab tabFollowUp = new Tab("Promesas y Visitas", buildFollowUpTab());
         Tab tabFiles = new Tab("Archivos y Cartulina", buildFilesTab());
-        tabPane.getTabs().addAll(tabInstallments, tabPayments, tabFollowUp, tabFiles);
+        Tab tabCompliance = new Tab("Cumplimiento y Scoring", buildComplianceAndScoringTab());
+        tabPane.getTabs().addAll(tabInstallments, tabPayments, tabFollowUp, tabFiles, tabCompliance);
 
         // Footer
         HBox footer = new HBox(10);
@@ -603,6 +606,7 @@ public class Customer360Dialog extends Stage {
                 + (customer.getNeighborhood() != null && !customer.getNeighborhood().isBlank() ? " • " + customer.getNeighborhood() : "")
                 + (customer.getAddress() != null && !customer.getAddress().isBlank() ? " (" + customer.getAddress() + ")" : "")
                 + " • Ruta: " + routeName + orderBadge);
+        refreshComplianceAndScoring();
 
         String custSt = customer.getStatus() != null ? customer.getStatus().toUpperCase() : "ACTIVO";
         lblStatusBadge.setText(custSt);
@@ -1129,6 +1133,131 @@ public class Customer360Dialog extends Stage {
             }
         } catch (Exception ex) {
             showFeedback("No se pudo abrir el archivo: " + ex.getMessage(), true);
+        }
+    }
+
+    private VBox buildComplianceAndScoringTab() {
+        VBox box = new VBox(14);
+        box.setPadding(new Insets(14));
+        box.setStyle("-fx-background-color: #ffffff;");
+
+        VBox scoreCard = new VBox(6);
+        scoreCard.setPadding(new Insets(12));
+        scoreCard.setStyle("-fx-background-color: #f8fafc; -fx-background-radius: 10; -fx-border-color: #e2e8f0; -fx-border-radius: 10;");
+        Label scoreTitle = new Label("Scoring Crediticio Interno (Historial Kredia)");
+        scoreTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: #0f172a;");
+        lblScoreSummary.setWrapText(true);
+        lblScoreSummary.setStyle("-fx-font-size: 12px; -fx-text-fill: #334155;");
+        scoreCard.getChildren().addAll(scoreTitle, lblScoreSummary);
+
+        VBox habeasCard = new VBox(10);
+        habeasCard.setPadding(new Insets(12));
+        habeasCard.setStyle("-fx-background-color: #f8fafc; -fx-background-radius: 10; -fx-border-color: #e2e8f0; -fx-border-radius: 10;");
+        Label habeasTitle = new Label("Habeas Data (Ley 1581 de 2012) y Derechos ARCO");
+        habeasTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: #0f172a;");
+        lblHabeasStatus.setWrapText(true);
+        lblHabeasStatus.setStyle("-fx-font-size: 12px; -fx-text-fill: #334155;");
+
+        Button btnConsent = UiLabels.keepFullText(new Button("Registrar Consentimiento Habeas Data"));
+        btnConsent.getStyleClass().add("btn-secondary");
+        btnConsent.setOnAction(e -> handleRecordHabeasConsent());
+
+        Button btnExportArco = UiLabels.keepFullText(new Button("Exportar Expediente ARCO (.json)"));
+        btnExportArco.getStyleClass().add("btn-secondary");
+        btnExportArco.setOnAction(e -> handleExportArcoDossier());
+
+        Button btnAnonymize = UiLabels.keepFullText(new Button("Anonimizar Titular (ARCO)"));
+        btnAnonymize.setStyle("-fx-background-color: #fef2f2; -fx-text-fill: #b91c1c; -fx-border-color: #fecaca; -fx-border-radius: 8; -fx-background-radius: 8; -fx-font-weight: bold; -fx-padding: 7 12; -fx-cursor: hand;");
+        btnAnonymize.setOnAction(e -> handleAnonymizeCustomer());
+
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnConsent, btnExportArco, btnAnonymize);
+        habeasCard.getChildren().addAll(habeasTitle, lblHabeasStatus, actions);
+
+        box.getChildren().addAll(scoreCard, habeasCard);
+        return box;
+    }
+
+    private com.cartera.customers.application.HabeasDataArcoService createArcoService() {
+        return new com.cartera.customers.application.HabeasDataArcoService(
+                services.customerRepository(),
+                services.loanRepository(),
+                services.installmentRepository(),
+                services.paymentRepository(),
+                null,
+                null
+        );
+    }
+
+    private void refreshComplianceAndScoring() {
+        if (customer == null) return;
+        if (services.loanRepository() != null && services.installmentRepository() != null) {
+            var analytics = new com.cartera.analytics.application.PortfolioAnalyticsService(
+                    services.loanRepository(), services.installmentRepository(), null);
+            var sc = analytics.computeCustomerScore(customer.getId(), LocalDate.now());
+            lblScoreSummary.setText("Puntaje: " + sc.score() + " / 1000 (Banda " + sc.band() + ")  •  Cupo sugerido: "
+                    + CURRENCY.format(sc.recommendedLimit()) + "\n" + sc.summary());
+        }
+        if (customer.isAnonymized()) {
+            lblHabeasStatus.setText("TITULAR ANONIMIZADO (ARCO) el " + safe(customer.getAnonymizedAt()));
+        } else if (customer.getHabeasDataAcceptedAt() != null && !customer.getHabeasDataAcceptedAt().isBlank()) {
+            lblHabeasStatus.setText("Autorización vigente (" + safe(customer.getHabeasDataPolicyVersion())
+                    + ") registrada el " + customer.getHabeasDataAcceptedAt()
+                    + "\nEvidencia: " + safe(customer.getHabeasDataEvidence()));
+        } else {
+            lblHabeasStatus.setText("Pendiente de registrar evidencia de autorización de tratamiento de datos personales.");
+        }
+    }
+
+    private void handleRecordHabeasConsent() {
+        if (customer == null) return;
+        try {
+            customer = createArcoService().recordConsent(
+                    customer.getId(),
+                    com.cartera.customers.application.HabeasDataArcoService.DEFAULT_POLICY_VERSION,
+                    "Autorización registrada desde Ficha 360° Desktop"
+            );
+            refreshComplianceAndScoring();
+            notifyParent();
+            showFeedback("Consentimiento Habeas Data (Ley 1581) registrado correctamente.", false);
+        } catch (Exception ex) {
+            showFeedback("Error registrando consentimiento: " + ex.getMessage(), true);
+        }
+    }
+
+    private void handleExportArcoDossier() {
+        if (customer == null) return;
+        try {
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("Exportar Expediente ARCO (Ley 1581)");
+            chooser.setInitialFileName("Expediente_ARCO_" + safe(customer.getDocumentNumber()) + ".json");
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("JSON (*.json)", "*.json"));
+            File dest = chooser.showSaveDialog(this);
+            if (dest != null) {
+                String json = createArcoService().exportCustomerArcoDossierJson(customer.getId());
+                java.nio.file.Files.writeString(dest.toPath(), json, StandardCharsets.UTF_8);
+                showFeedback("Expediente ARCO exportado en " + dest.getAbsolutePath(), false);
+            }
+        } catch (Exception ex) {
+            showFeedback("Error exportando expediente ARCO: " + ex.getMessage(), true);
+        }
+    }
+
+    private void handleAnonymizeCustomer() {
+        if (customer == null) return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+        confirm.initOwner(this);
+        confirm.setTitle("Anonimización Irreversible (ARCO)");
+        confirm.setHeaderText("¿Anonimizar datos personales del titular?");
+        confirm.setContentText("Esta acción elimina los datos personales identificables conforme a la Ley 1581 de 2012, preservando la integridad contable. Solo procede si no existen créditos activos.");
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+
+        var res = createArcoService().anonymizeCustomer(customer.getId(), "Solicitud ARCO desde Ficha 360°");
+        if (res.ok()) {
+            reloadAll();
+            notifyParent();
+            showFeedback(res.message(), false);
+        } else {
+            showFeedback(res.message(), true);
         }
     }
 

@@ -46,6 +46,7 @@ public class LoginView extends StackPane {
 
     public void setOfficeLicensingService(OfficeLicensingService licensingService) {
         this.licensingService = licensingService;
+        refreshDynamicData();
     }
 
     public void setCloudSyncService(com.cartera.sync.application.DesktopCloudSyncService cloudSyncService) {
@@ -53,6 +54,8 @@ public class LoginView extends StackPane {
     }
 
     private final Label lblActiveOfficeBadge = new Label();
+    private final Label lblMultiOfficeHint = new Label("Puedes ingresar con las credenciales de cualquier oficina registrada");
+    private final Button btnMasterPanel = new Button("Panel Maestro — Todas las Oficinas");
     private final TextField txtUsername = new TextField();
     private final PasswordField txtPassword = new PasswordField();
     private final TextField txtPasswordVisible = new TextField();
@@ -110,7 +113,11 @@ public class LoginView extends StackPane {
         lblActiveOfficeBadge.setManaged(false);
         lblActiveOfficeBadge.setStyle("-fx-background-color: #e6f7f5; -fx-text-fill: #0f766e; -fx-border-color: #99f6e4; -fx-border-radius: 12; -fx-background-radius: 12; -fx-padding: 3 10; -fx-font-size: 11px; -fx-font-weight: bold;");
 
-        header.getChildren().addAll(wordmark, subtitle, lblActiveOfficeBadge);
+        lblMultiOfficeHint.setVisible(false);
+        lblMultiOfficeHint.setManaged(false);
+        lblMultiOfficeHint.setStyle("-fx-text-fill: #64748b; -fx-font-size: 10.5px;");
+
+        header.getChildren().addAll(wordmark, subtitle, lblActiveOfficeBadge, lblMultiOfficeHint);
 
         // Tarjeta Blanca: Usuario y Contraseña
         loginCard = new VBox(12);
@@ -195,11 +202,19 @@ public class LoginView extends StackPane {
         VBox linksBox = new VBox(4, lnkForgot, lnkRequestAccess);
         linksBox.setAlignment(Pos.CENTER);
 
+        UiLabels.keepFullText(btnMasterPanel);
+        btnMasterPanel.setMaxWidth(Double.MAX_VALUE);
+        btnMasterPanel.setVisible(false);
+        btnMasterPanel.setManaged(false);
+        btnMasterPanel.setStyle("-fx-background-color: #0f172a; -fx-text-fill: #f8fafc; -fx-font-size: 12.5px; -fx-font-weight: bold; -fx-padding: 9 16; -fx-background-radius: 12; -fx-cursor: hand;");
+        btnMasterPanel.setOnAction(e -> openVendorPanel());
+        MotionUtil.installTactileButton(btnMasterPanel);
+
         Label lblVersion = new Label("Kredia Desktop " + com.cartera.infrastructure.version.AppVersion.shortTag()
                 + " (" + com.cartera.infrastructure.version.AppVersion.BUILD_DATE + ")");
         lblVersion.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 10.5px;");
 
-        wrapper.getChildren().addAll(header, loginCard, linksBox, lblVersion);
+        wrapper.getChildren().addAll(header, loginCard, btnMasterPanel, linksBox, lblVersion);
         getChildren().add(wrapper);
         UiLabels.ensureReadableButtons(this);
         MotionUtil.transitionView(wrapper);
@@ -265,7 +280,7 @@ public class LoginView extends StackPane {
             return;
         }
         try {
-            new VendorLicensingDialog(st, licensingService).show();
+            new VendorLicensingDialog(st, licensingService, cloudSyncService, this::handleMasterOfficeEntered).show();
             refreshDynamicData();
         } catch (Throwable ex) {
             LOG.error("Error abriendo Panel Comercial de Distribuidor", ex);
@@ -318,8 +333,25 @@ public class LoginView extends StackPane {
         showSuccess("Número de WhatsApp copiado al portapapeles: " + OfficeLicensingService.VENDOR_WHATSAPP_DISPLAY);
     }
 
+    private void handleMasterOfficeEntered(UserSession session) {
+        if (session == null) {
+            return;
+        }
+        UserSessionContext.setSelectedRouteId("ALL");
+        lblError.setVisible(false);
+        lblError.setManaged(false);
+        refreshDynamicData();
+        if (onLoginSuccess != null) {
+            onLoginSuccess.accept(session);
+        }
+    }
+
     private void refreshDynamicData() {
         String comp = authService.getCompanyName();
+        boolean isDistributor = licensingService != null && licensingService.isDistributorDeviceConfigured();
+        btnMasterPanel.setVisible(isDistributor);
+        btnMasterPanel.setManaged(isDistributor);
+
         boolean isConfigured = authService.isOfficeConfigured()
                 && comp != null
                 && !comp.trim().isEmpty()
@@ -327,12 +359,18 @@ public class LoginView extends StackPane {
                 && !"Inversiones & Cobranzas La Excelencia".equalsIgnoreCase(comp.trim())
                 && !"Mi Oficina de Crédito".equalsIgnoreCase(comp.trim());
         if (isConfigured) {
-            lblActiveOfficeBadge.setText("Oficina: " + comp.trim());
+            lblActiveOfficeBadge.setText(isDistributor
+                    ? ("Panel Maestro · Última oficina: " + comp.trim())
+                    : ("Última oficina: " + comp.trim()));
             lblActiveOfficeBadge.setVisible(true);
             lblActiveOfficeBadge.setManaged(true);
+            lblMultiOfficeHint.setVisible(true);
+            lblMultiOfficeHint.setManaged(true);
         } else {
             lblActiveOfficeBadge.setVisible(false);
             lblActiveOfficeBadge.setManaged(false);
+            lblMultiOfficeHint.setVisible(false);
+            lblMultiOfficeHint.setManaged(false);
         }
     }
 

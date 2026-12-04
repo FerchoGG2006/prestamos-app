@@ -1176,7 +1176,89 @@ export const cloudSyncSafetyTests = (async () => {
       supabaseSyncService.deleteEmptyRoute = origDeleteRoute;
     }
 
-    console.log('PASS cloud-sync-safety.test.ts (68/68 assertions)');
+    // 14. Regresión paridad Base/Cartera: un reverso histórico viejo NO debe permitir que cuotas atrasadas
+    // borren amortización de pagos posteriores ni descuadren Base en Caja vs Patrimonio Administrativo
+    await localStore.applyLinkedOfficeBundle({
+      officeId: 'off-parity-1',
+      activationCode: 'KRD-PAR-2026',
+      companyName: 'Parity Test',
+      licenseStatus: 'ACTIVE',
+      users: [{ id: 'usr-col-1', name: 'Cobrador', email: 'col1@kredia.app', username: 'col1', password: '', role: 'COBRADOR', isActive: true, assignedRouteIds: ['route-1'], createdAt: '2026-11-14' }],
+      routes: [{ id: 'route-1', name: 'Ruta 1', code: 'R1', collectorId: 'usr-col-1', targetAdministrative: 0, initialCashBase: 0, isActive: true, createdAt: '2026-11-14' }],
+      portfolio: {
+        customers: [{
+          id: 'cust-roiner', fullName: 'Roiner Diaz', documentNumber: '1001', phone: '300',
+          address: '', neighborhood: '', city: '', occupation: '', businessName: '',
+          references: [],
+          assignedCollectorId: 'usr-col-1', routeId: 'route-1', status: 'ACTIVE', createdAt: '2026-11-14', updatedAt: '2026-11-14',
+        }],
+        loans: [{
+          id: 'loan-roiner', loanNumber: '#00116', customerId: 'cust-roiner', routeId: 'route-1',
+          collectorId: 'usr-col-1', principal: 300000, interestRate: 0.2, interestType: 'FLAT_INITIAL_CAPITAL',
+          interestAmount: 60000, totalAgreed: 360000, installmentCount: 30, installmentAmount: 12000,
+          frequency: 'DAILY', startDate: '2026-11-14', endDate: '2026-12-19', status: 'ACTIVE',
+          createdAt: '2026-11-14', updatedAt: '2026-11-29',
+        }],
+        installments: Array.from({ length: 30 }, (_, idx) => {
+          const n = idx + 1;
+          // Simular estado corrupto en la nube: solo $42.000 pagados (cuotas 1..3 pagas, cuota 4 $6.000)
+          const paid = n <= 3 ? 12000 : (n === 4 ? 6000 : 0);
+          return {
+            id: `loan-roiner-cuota-${n}`, loanId: 'loan-roiner', installmentNumber: n,
+            dueDate: `2026-11-${String(Math.min(30, 14 + idx)).padStart(2, '0')}`,
+            expectedAmount: 12000, paidAmount: paid, pendingAmount: 12000 - paid,
+            status: paid === 12000 ? 'PAGADA' : (paid > 0 ? 'PARCIAL' : 'PENDIENTE'),
+          };
+        }),
+        payments: [
+          { id: 'p-rev-old', idempotencyKey: 'idem-rev-old', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's1', amountReceived: 10000, paymentMethod: 'CASH', status: 'REVERSED', createdAt: '2026-11-14', installmentsBreakdown: [] },
+          { id: 'p-1', idempotencyKey: 'idem-p-1', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's1', amountReceived: 10000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-14', installmentsBreakdown: [] },
+          { id: 'p-2', idempotencyKey: 'idem-p-2', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's2', amountReceived: 12000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-18', installmentsBreakdown: [] },
+          { id: 'p-3', idempotencyKey: 'idem-p-3', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's3', amountReceived: 10000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-21', installmentsBreakdown: [] },
+          { id: 'p-4', idempotencyKey: 'idem-p-4', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's4', amountReceived: 10000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-25', installmentsBreakdown: [] },
+          { id: 'p-5', idempotencyKey: 'idem-p-5', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's5', amountReceived: 12000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-28', installmentsBreakdown: [] },
+          { id: 'p-6', idempotencyKey: 'idem-p-6', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's6', amountReceived: 10000, paymentMethod: 'CASH', status: 'COMPLETED', createdAt: '2026-11-29', installmentsBreakdown: [] },
+        ],
+        renewals: [],
+        settlements: [],
+        cashMovements: [
+          { id: 'cm-inj', routeId: 'route-1', collectorId: 'usr-col-1', sessionId: 's1', type: 'INCOME', category: 'CAPITAL_INJECTION', amount: 300000, description: 'Base', createdAt: '2026-11-14T00:00:00' },
+          { id: 'cm-disb', routeId: 'route-1', collectorId: 'usr-col-1', sessionId: 's1', type: 'EXPENSE', category: 'LOAN_DISBURSEMENT', amount: 300000, referenceId: 'loan-roiner', description: 'Desembolso', createdAt: '2026-11-14T01:00:00' },
+        ],
+      },
+      preserveLocalPortfolio: false,
+    });
+
+    // También probar mergeCloudPortfolio trayendo cuotas viejas + reverso histórico antiguo: NO debe retroceder
+    await localStore.mergeCloudPortfolio({
+      users: [],
+      routes: [],
+      customers: [],
+      loans: [],
+      installments: [
+        { id: 'loan-roiner-cuota-4', loanId: 'loan-roiner', installmentNumber: 4, dueDate: '2026-11-18', expectedAmount: 12000, paidAmount: 6000, pendingAmount: 6000, status: 'PARCIAL' },
+        { id: 'loan-roiner-cuota-5', loanId: 'loan-roiner', installmentNumber: 5, dueDate: '2026-11-19', expectedAmount: 12000, paidAmount: 0, pendingAmount: 12000, status: 'PENDIENTE' },
+        { id: 'loan-roiner-cuota-6', loanId: 'loan-roiner', installmentNumber: 6, dueDate: '2026-11-20', expectedAmount: 12000, paidAmount: 0, pendingAmount: 12000, status: 'PENDIENTE' },
+      ],
+      payments: [
+        { id: 'p-rev-old', idempotencyKey: 'idem-rev-old', loanId: 'loan-roiner', customerId: 'cust-roiner', collectorId: 'usr-col-1', sessionId: 's1', amountReceived: 10000, paymentMethod: 'CASH', status: 'REVERSED', createdAt: '2026-11-14', installmentsBreakdown: [] },
+      ],
+      renewals: [],
+      settlements: [],
+      cashMovements: [],
+    });
+
+    const reconciledInsts = localStore.getInstallmentsByLoanId('loan-roiner');
+    const reconciledPaidSum = reconciledInsts.reduce((s, i) => s + i.paidAmount, 0);
+    const reconciledPendingSum = reconciledInsts.reduce((s, i) => s + i.pendingAmount, 0);
+    assert.equal(reconciledPaidSum, 64000, 'Reconciliación FIFO debe restaurar los $64.000 completos de pagos COMPLETED');
+    assert.equal(reconciledPendingSum, 296000, 'Saldo pendiente debe quedar exactamente en $296.000');
+    const parityMetrics = localStore.getDailyRouteMetrics('2026-12-01', 'route-1');
+    assert.equal(parityMetrics.cashAvailableInHand, 64000, 'Base en Caja debe coincidir exactamente con el efectivo cobrado ($64.000)');
+    assert.equal(parityMetrics.activeCapitalInStreet, 296000, 'Cartera en Calle debe ser $296.000');
+    assert.equal(parityMetrics.totalAdministrativeCapital, 360000, 'Administrativo = Cartera ($296.000) + Base ($64.000) = $360.000 exactos');
+
+    console.log('PASS cloud-sync-safety.test.ts (73/73 assertions)');
   } finally {
     restoreMocks();
   }

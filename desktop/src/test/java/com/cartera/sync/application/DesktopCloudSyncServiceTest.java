@@ -452,4 +452,143 @@ class DesktopCloudSyncServiceTest {
             settingRepository.flush();
         }
     }
+
+    @Test
+    void syncReconcilesRolledBackInstallmentsAgainstCompletedPaymentsDespiteHistoricalReversal() throws Exception {
+        String now = "2026-12-01T00:00:00";
+        settingRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.SystemSettingEntity(
+                OfficeLicensingService.KEY_OFFICE_ID, "off-parity-test", now));
+        settingRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.SystemSettingEntity(
+                OfficeLicensingService.KEY_CLOUD_SESSION_TOKEN, "tok-parity", now));
+
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        List<com.fasterxml.jackson.databind.JsonNode> pushedInstallments = new java.util.ArrayList<>();
+
+        SupabaseRegistryClient stubClient = new SupabaseRegistryClient() {
+            @Override
+            public boolean refreshCloudSession(String supabaseUrl, String apiKey) { return true; }
+
+            @Override
+            public java.util.OptionalLong fetchOfficeSyncVersion(String supabaseUrl, String apiKey) {
+                return java.util.OptionalLong.of(10L);
+            }
+
+            @Override
+            public java.util.Optional<RemoteOffice> findOfficeById(String supabaseUrl, String apiKey, String officeId) {
+                return java.util.Optional.of(new RemoteOffice(
+                        "off-parity-test", "Parity Office", "KRD-PAR", "ACTIVE", "LIFETIME", null, "Admin", "", ""));
+            }
+
+            @Override
+            public java.util.Optional<com.fasterxml.jackson.databind.JsonNode> fetchOfficeSettings(String supabaseUrl, String apiKey, String officeId) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public List<com.fasterxml.jackson.databind.JsonNode> fetchOfficeRows(String supabaseUrl, String apiKey, String table, String officeId) {
+                if ("users".equals(table)) {
+                    return List.of(mapper.createObjectNode()
+                            .put("id", "usr-col-par").put("username", "col-par").put("name", "Cobrador").put("role", "COBRADOR").put("is_active", true));
+                }
+                if ("routes".equals(table)) {
+                    return List.of(mapper.createObjectNode()
+                            .put("id", "rt-par").put("name", "Ruta 1").put("code", "R1").put("collector_id", "usr-col-par").put("is_active", true));
+                }
+                if ("customers".equals(table)) {
+                    return List.of(mapper.createObjectNode()
+                            .put("id", "cust-par").put("full_name", "Roiner Diaz").put("document_number", "DOC-PAR-1")
+                            .put("route_id", "rt-par").put("collector_id", "usr-col-par").put("status", "ACTIVE"));
+                }
+                if ("loans".equals(table)) {
+                    return List.of(mapper.createObjectNode()
+                            .put("id", "loan-par").put("loan_number", "#00116").put("customer_id", "cust-par")
+                            .put("route_id", "rt-par").put("collector_id", "usr-col-par")
+                            .put("principal", 300000).put("interest_rate", 20).put("interest_amount", 60000)
+                            .put("total_agreed", 360000).put("installment_count", 30).put("frequency", "DAILY")
+                            .put("start_date", "2026-11-14").put("status", "ACTIVE").put("created_at", "2026-11-14T17:00:00Z"));
+                }
+                if ("installments".equals(table)) {
+                    // Simular cuotas retrocedidas a $42.000 (3 pagadas + $6.000 en cuota 4) pese a 6 pagos por $64.000
+                    List<com.fasterxml.jackson.databind.JsonNode> list = new java.util.ArrayList<>();
+                    for (int n = 1; n <= 30; n++) {
+                        int paid = n <= 3 ? 12000 : (n == 4 ? 6000 : 0);
+                        String st = paid == 12000 ? "PAGADA" : (paid > 0 ? "PARCIAL" : "PENDIENTE");
+                        list.add(mapper.createObjectNode()
+                                .put("id", "loan-par-c-" + n).put("loan_id", "loan-par").put("installment_number", n)
+                                .put("due_date", "2026-11-20").put("amount", 12000).put("paid_amount", paid)
+                                .put("pending_amount", 12000 - paid).put("status", st));
+                    }
+                    return list;
+                }
+                if ("payments".equals(table)) {
+                    return List.of(
+                            mapper.createObjectNode().put("id", "p-par-rev").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 10000).put("payment_method", "CASH").put("status", "REVERSED").put("local_created_at", "2026-11-14"),
+                            mapper.createObjectNode().put("id", "p-par-1").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 10000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-14"),
+                            mapper.createObjectNode().put("id", "p-par-2").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 12000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-18"),
+                            mapper.createObjectNode().put("id", "p-par-3").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 10000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-21"),
+                            mapper.createObjectNode().put("id", "p-par-4").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 10000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-25"),
+                            mapper.createObjectNode().put("id", "p-par-5").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 12000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-28"),
+                            mapper.createObjectNode().put("id", "p-par-6").put("loan_id", "loan-par").put("customer_id", "cust-par").put("collector_id", "usr-col-par").put("amount_received", 10000).put("payment_method", "CASH").put("status", "COMPLETED").put("local_created_at", "2026-11-29")
+                    );
+                }
+                return List.of();
+            }
+
+            @Override
+            public void upsertRowsBatch(String supabaseUrl, String apiKey, String table, List<ObjectNode> rows, boolean ignoreDuplicates, String onConflict) {
+                if ("installments".equals(table) && rows != null) {
+                    pushedInstallments.addAll(rows);
+                }
+            }
+        };
+        stubClient.setActiveSessionToken("tok-parity");
+
+        DesktopCloudSyncService service = new DesktopCloudSyncService(
+                authService, licensingService, stubClient, backupService, ledgerService,
+                txManager, jdbcTemplate, userRepository, routeRepository, customerRepository,
+                loanRepository, installmentRepository, paymentRepository, allocationRepository,
+                renewalRepository, cashMovementRepository, settingRepository, auditLogRepository
+        );
+
+        try {
+            service.syncSilentlyInBackground();
+
+            var insts = installmentRepository.findByLoanIdOrderByInstallmentNumberAsc("loan-par");
+            java.math.BigDecimal paidSum = insts.stream()
+                    .map(com.cartera.infrastructure.persistence.entity.InstallmentEntity::getPaidAmount)
+                    .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+            java.math.BigDecimal pendSum = insts.stream()
+                    .map(com.cartera.infrastructure.persistence.entity.InstallmentEntity::getPendingAmount)
+                    .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+
+            assertEquals(0, new java.math.BigDecimal("64000").compareTo(paidSum),
+                    "Desktop debe reconciliar cuotas FIFO a $64.000 tras detectar pagos COMPLETED por $64.000");
+            assertEquals(0, new java.math.BigDecimal("296000").compareTo(pendSum),
+                    "Saldo pendiente reconciliado debe quedar en $296.000");
+            assertEquals("PAGADA", insts.get(3).getStatus(), "Cuota #4 debe quedar PAGADA ($12.000)");
+            assertEquals("PAGADA", insts.get(4).getStatus(), "Cuota #5 debe quedar PAGADA ($12.000)");
+            assertEquals("PARCIAL", insts.get(5).getStatus(), "Cuota #6 debe quedar PARCIAL ($4.000 pagados / $8.000 pendientes)");
+            assertFalse(pushedInstallments.isEmpty(),
+                    "Desktop debe detectar la divergencia tras reconciliar y empujar las cuotas reparadas a Supabase");
+        } finally {
+            service.shutdownImmediateSync();
+            jdbcTemplate.update("DELETE FROM payment_allocation WHERE payment_id LIKE 'p-par-%'");
+            jdbcTemplate.update("DELETE FROM payment WHERE id LIKE 'p-par-%'");
+            jdbcTemplate.update("DELETE FROM installment WHERE loan_id = 'loan-par'");
+            jdbcTemplate.update("DELETE FROM loan WHERE id = 'loan-par'");
+            jdbcTemplate.update("DELETE FROM customer WHERE id = 'cust-par'");
+            jdbcTemplate.update("DELETE FROM route WHERE id = 'rt-par'");
+            jdbcTemplate.update("DELETE FROM user_role WHERE user_id = 'usr-col-par'");
+            jdbcTemplate.update("DELETE FROM app_user WHERE id = 'usr-col-par'");
+            for (String k : List.of(
+                    OfficeLicensingService.KEY_OFFICE_ID, OfficeLicensingService.KEY_CLOUD_SESSION_TOKEN,
+                    OfficeLicensingService.KEY_ACTIVATION_CODE, OfficeLicensingService.KEY_LICENSE_STATUS,
+                    OfficeLicensingService.KEY_LICENSE_PLAN, OfficeLicensingService.KEY_LICENSE_EXPIRES_AT,
+                    "company_name", "office.company_name", "office_setup_completed"
+            )) {
+                settingRepository.findById(k).ifPresent(settingRepository::delete);
+            }
+            settingRepository.flush();
+        }
+    }
 }

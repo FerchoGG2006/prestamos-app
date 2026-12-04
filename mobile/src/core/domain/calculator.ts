@@ -22,6 +22,14 @@ import {
   DelinquencyStrategyConfig,
   addDays,
 } from '../config/business-rules';
+import {
+  addMoney,
+  subMoney,
+  multiplyRateHalfUp,
+  divideIntHalfUp,
+  ceilToThousand,
+  roundHalfUp,
+} from './money';
 
 export interface LoanCalculationSummary {
   principal: number;
@@ -45,9 +53,9 @@ export function calculateLoanSummary(
   if (principal <= 0) throw new Error('El capital debe ser mayor a 0');
   if (installmentCount <= 0) throw new Error('El número de cuotas debe ser mayor a 0');
 
-  const interestAmount = Math.round(principal * interestRate);
-  const totalAgreed = principal + interestAmount;
-  const installmentAmount = Math.round(totalAgreed / installmentCount);
+  const interestAmount = multiplyRateHalfUp(principal, interestRate, 0);
+  const totalAgreed = addMoney(principal, interestAmount);
+  const installmentAmount = divideIntHalfUp(totalAgreed, installmentCount, 0);
 
   return {
     principal,
@@ -59,25 +67,15 @@ export function calculateLoanSummary(
   };
 }
 
-/**
- * Calcula el valor de papelería / cartulina para un crédito o renovación.
- * Regla de negocio oficial: $5.000 por cada $100.000.
- * Si el resultado contiene fracciones intermedias (ej. $13.500, $15.500, $17.500),
- * se aproxima hacia arriba al valor siguiente en millares ($1.000):
- * $350.000 -> 5% = $17.500 -> $18.000
- * $270.000 -> 5% = $13.500 -> $14.000
- * $310.000 -> 5% = $15.500 -> $16.000
- * $200.000 -> 5% = $10.000 -> $10.000
- */
 export function calculatePaperworkFee(
   principal: number,
   config: PaperworkConfig = DEFAULT_BUSINESS_CONFIG.paperwork
 ): number {
   if (principal <= 0) return 0;
-  
-  const rawFee = (principal / config.base) * config.rate;
-  // Redondeo hacia arriba al siguiente millar ($1.000)
-  return Math.ceil(rawFee / 1000) * 1000;
+  if (!config.rate || config.rate <= 0) return 0;
+
+  const rawFee = multiplyRateHalfUp(principal, config.rate / config.base, 2);
+  return ceilToThousand(rawFee);
 }
 
 /**
@@ -98,7 +96,7 @@ export function calculateRenewalDisbursement(
     ? paperworkFee 
     : calculatePaperworkFee(newPrincipal, paperworkConfig);
 
-  const actualCashDisbursed = newPrincipal - previousLoanRemainingBalance - calculatedPaperwork;
+  const actualCashDisbursed = subMoney(subMoney(newPrincipal, previousLoanRemainingBalance), calculatedPaperwork);
 
   if (actualCashDisbursed < 0) {
     throw new Error(
@@ -669,4 +667,185 @@ export function getMsUntilNextMidnight(): number {
     return Math.max(1000, nextMidnight.getTime() - now.getTime());
   }
 }
+
+// =========================================================================
+// MATEMÁTICAS FINANCIERAS LEGALES (SISTEMA FRANCÉS, EA% USURA) Y SCORING
+// =========================================================================
+
+export interface FrenchInstallmentRow {
+  installmentNumber: number;
+  paymentAmount: number;
+  principalPortion: number;
+  interestPortion: number;
+  remainingPrincipal: number;
+}
+
+export interface FrenchLoanSummary {
+  principal: number;
+  periodicRate: number;
+  totalInterest: number;
+  totalAgreed: number;
+  installmentCount: number;
+  regularInstallment: number;
+  schedule: FrenchInstallmentRow[];
+}
+
+/** Amortización sobre saldos (Sistema Francés) con reconciliación exacta en la última cuota. */
+export function calculateFrenchLoanSummary(
+  principal: number,
+  periodicRate: number,
+  installmentCount: number
+): FrenchLoanSummary {
+  if (principal <= 0 || periodicRate < 0 || installmentCount < 1) {
+    throw new Error('Parámetros inválidos para amortización francesa');
+  }
+
+  let regularPayment: number;
+  if (periodicRate === 0) {
+    regularPayment = divideIntHalfUp(principal, installmentCount, 2);
+  } else {
+    const pow = Math.pow(1 + periodicRate, installmentCount);
+    regularPayment = roundHalfUp((principal * periodicRate * pow) / (pow - 1), 2);
+  }
+
+  const schedule: FrenchInstallmentRow[] = [];
+  let remaining = roundHalfUp(principal, 2);
+  let totalInterest = 0;
+  let totalAgreed = 0;
+
+  for (let n = 1; n <= installmentCount; n++) {
+    const interestPortion = multiplyRateHalfUp(remaining, periodicRate, 2);
+    let principalPortion: number;
+    let paymentAmount: number;
+    if (n === installmentCount) {
+      principalPortion = remaining;
+      paymentAmount = addMoney(principalPortion, interestPortion);
+    } else {
+      principalPortion = subMoney(regularPayment, interestPortion);
+      if (principalPortion > remaining) principalPortion = remaining;
+      paymentAmount = addMoney(principalPortion, interestPortion);
+    }
+    remaining = subMoney(remaining, principalPortion);
+    totalInterest = addMoney(totalInterest, interestPortion);
+    totalAgreed = addMoney(totalAgreed, paymentAmount);
+    schedule.push({
+      installmentNumber: n,
+      paymentAmount,
+      principalPortion,
+      interestPortion,
+      remainingPrincipal: remaining,
+    });
+  }
+
+  return {
+    principal: roundHalfUp(principal, 2),
+    periodicRate,
+    totalInterest,
+    totalAgreed,
+    installmentCount,
+    regularInstallment: regularPayment,
+    schedule,
+  };
+}
+
+/** Calcula la Tasa Efectiva Anual (EA%) equivalente para evaluar cumplimiento frente al tope de usura SFC. */
+export function calculateEffectiveAnnualRatePercent(
+  principal: number,
+  installmentAmount: number,
+  installmentCount: number,
+  frequency: LoanFrequency = 'DAILY'
+): number {
+  if (principal <= 0 || installmentAmount <= 0 || installmentCount < 1) return 0;
+  if (installmentAmount * installmentCount <= principal) return 0;
+
+  let low = 0;
+  let high = 5.0;
+  for (let iter = 0; iter < 120; iter++) {
+    const mid = (low + high) / 2;
+    const pv = mid <= 1e-12
+      ? installmentAmount * installmentCount
+      : (installmentAmount * (1 - Math.pow(1 + mid, -installmentCount))) / mid;
+    if (pv > principal) low = mid;
+    else high = mid;
+  }
+  const periodicRate = (low + high) / 2;
+  const periodsPerYear =
+    frequency === 'MONTHLY' ? 12 : frequency === 'BIWEEKLY' ? 24 : frequency === 'WEEKLY' ? 52 : 312;
+  const ea = (Math.pow(1 + periodicRate, periodsPerYear) - 1) * 100;
+  if (!Number.isFinite(ea) || ea < 0) return 0;
+  return roundHalfUp(Math.min(ea, 9999.99), 2);
+}
+
+export function evaluateUsuryCompliance(
+  effectiveAnnualPercent: number,
+  configuredUsuryCapEaPercent: number
+): { effectiveAnnualPercent: number; usuryCapEaPercent: number; exceedsCap: boolean; message: string } {
+  const ea = roundHalfUp(effectiveAnnualPercent, 2);
+  const cap = roundHalfUp(configuredUsuryCapEaPercent, 2);
+  if (cap <= 0) {
+    return { effectiveAnnualPercent: ea, usuryCapEaPercent: 0, exceedsCap: false, message: 'Tope de usura no configurado' };
+  }
+  const exceedsCap = ea > cap;
+  return {
+    effectiveAnnualPercent: ea,
+    usuryCapEaPercent: cap,
+    exceedsCap,
+    message: exceedsCap
+      ? `ALERTA LEGAL: Tasa EA equivalente (${ea}%) supera el tope configurado (${cap}% EA).`
+      : `Dentro del límite configurado (${ea}% EA <= ${cap}% EA).`,
+  };
+}
+
+export interface InternalCreditScoreResult {
+  score: number;
+  band: 'A' | 'B' | 'C' | 'D';
+  recommendedLimit: number;
+  summary: string;
+}
+
+/**
+ * Puntaje crediticio interno (0–1000, bandas A/B/C/D) calculado exclusivamente sobre
+ * el comportamiento histórico real del cliente dentro de Kredia.
+ */
+export function calculateInternalCreditScore(params: {
+  completedLoansCount: number;
+  totalInstallmentsEvaluated: number;
+  onTimeInstallments: number;
+  currentOverdueDays: number;
+  brokenPromisesCount: number;
+  lastLoanPrincipal: number;
+}): InternalCreditScoreResult {
+  let score = 550;
+  score += Math.min(200, Math.max(0, params.completedLoansCount) * 50);
+  if (params.totalInstallmentsEvaluated > 0) {
+    const ratio = Math.max(0, Math.min(1, params.onTimeInstallments / params.totalInstallmentsEvaluated));
+    score += Math.round((ratio - 0.5) * 300);
+  }
+  if (params.currentOverdueDays > 0) {
+    score -= Math.min(350, params.currentOverdueDays * 10);
+  }
+  score -= Math.min(200, Math.max(0, params.brokenPromisesCount) * 40);
+  score = Math.max(0, Math.min(1000, score));
+
+  const band: 'A' | 'B' | 'C' | 'D' =
+    score >= 800 ? 'A' : score >= 650 ? 'B' : score >= 450 ? 'C' : 'D';
+  const basePrincipal = Math.max(100_000, params.lastLoanPrincipal || 100_000);
+  const multiplier = band === 'A' ? 1.5 : band === 'B' ? 1.2 : band === 'C' ? 0.8 : 0;
+  const recommendedLimit = Math.round((basePrincipal * multiplier) / 10_000) * 10_000;
+
+  return {
+    score,
+    band,
+    recommendedLimit,
+    summary:
+      band === 'A'
+        ? 'Excelente historial: elegible para ampliación de cupo'
+        : band === 'B'
+          ? 'Buen comportamiento: elegible para renovación estándar'
+          : band === 'C'
+            ? 'Riesgo moderado: mantener o reducir cupo con seguimiento'
+            : 'Alto riesgo: requiere autorización administrativa antes de prestar',
+  };
+}
+
 

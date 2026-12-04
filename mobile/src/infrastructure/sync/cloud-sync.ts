@@ -15,6 +15,7 @@
  */
 
 import { localStore, safeStorage } from '../storage/local-store';
+import { secureVault } from '../storage/secure-vault';
 import { getLocalTodayStr } from '../../core/domain/calculator';
 import { supabaseSyncService } from './supabase-client';
 
@@ -378,7 +379,10 @@ class CloudSyncEngine {
   public async tryRecoverCloudSessionFromRememberedCredentials(): Promise<boolean> {
     if (!supabaseSyncService.isConnected()) return false;
     try {
-      const raw = await safeStorage.getItem(REMEMBERED_CREDENTIALS_KEY);
+      let raw = await secureVault.getSecret('remembered_credentials');
+      if (!raw) {
+        raw = await safeStorage.getItem(REMEMBERED_CREDENTIALS_KEY);
+      }
       if (!raw) return false;
       const creds = JSON.parse(raw);
       const username = typeof creds?.username === 'string' ? creds.username.trim() : '';

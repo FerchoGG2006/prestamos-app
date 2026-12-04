@@ -14,7 +14,6 @@ import com.cartera.infrastructure.persistence.repository.InstallmentRepository;
 import com.cartera.infrastructure.persistence.repository.LoanRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
 import com.cartera.loans.domain.LoanCalculator;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,7 +44,6 @@ public class CreateLoanUseCase {
     private final AuditLogRepository auditLogRepository;
     private final SystemSettingRepository settingRepository;
 
-    @Autowired
     public CreateLoanUseCase(
             LoanRepository loanRepository,
             InstallmentRepository installmentRepository,

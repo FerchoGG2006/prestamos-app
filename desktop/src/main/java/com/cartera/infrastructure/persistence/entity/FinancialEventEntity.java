@@ -69,6 +69,12 @@ public class FinancialEventEntity {
     @Column(name = "recorded_at", nullable = false)
     private String recordedAt;
 
+    @Column(name = "prev_hash", nullable = false)
+    private String prevHash = "GENESIS";
+
+    @Column(name = "entry_hash", nullable = false)
+    private String entryHash = "";
+
     public FinancialEventEntity() {}
 
     public FinancialEventEntity(
@@ -89,6 +95,30 @@ public class FinancialEventEntity {
             String occurredAt,
             String recordedAt
     ) {
+        this(id, officeId, idempotencyKey, eventType, entityType, entityId, routeId, customerId, actorUserId,
+                amount, cashDelta, digitalDelta, portfolioDelta, payloadJson, occurredAt, recordedAt, "GENESIS", "");
+    }
+
+    public FinancialEventEntity(
+            String id,
+            String officeId,
+            String idempotencyKey,
+            String eventType,
+            String entityType,
+            String entityId,
+            String routeId,
+            String customerId,
+            String actorUserId,
+            String amount,
+            String cashDelta,
+            String digitalDelta,
+            String portfolioDelta,
+            String payloadJson,
+            String occurredAt,
+            String recordedAt,
+            String prevHash,
+            String entryHash
+    ) {
         this.id = id;
         this.officeId = officeId;
         this.idempotencyKey = idempotencyKey;
@@ -105,6 +135,8 @@ public class FinancialEventEntity {
         this.payloadJson = payloadJson;
         this.occurredAt = occurredAt;
         this.recordedAt = recordedAt;
+        this.prevHash = (prevHash == null || prevHash.isBlank()) ? "GENESIS" : prevHash;
+        this.entryHash = entryHash == null ? "" : entryHash;
     }
 
     public Integer getSequenceNo() { return sequenceNo; }
@@ -124,4 +156,6 @@ public class FinancialEventEntity {
     public String getPayloadJson() { return payloadJson; }
     public String getOccurredAt() { return occurredAt; }
     public String getRecordedAt() { return recordedAt; }
+    public String getPrevHash() { return prevHash; }
+    public String getEntryHash() { return entryHash; }
 }

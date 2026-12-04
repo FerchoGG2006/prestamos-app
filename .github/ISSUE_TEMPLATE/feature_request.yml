@@ -1,0 +1,41 @@
+name: Propuesta de Funcionalidad (SDD)
+description: Propón una mejora o nueva capacidad para evaluar mediante GitHub Spec Kit.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad operativa
+      description: ¿Qué problema real de la oficina, administrador o cobrador resuelve esta propuesta?
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Resultado esperado y criterios de éxito
+      description: Describe qué debe poder hacer el usuario y cómo sabremos que quedó bien resuelto.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Área principal
+      options:
+        - Cartera, Créditos y Cobranza
+        - Contabilidad, Libro Mayor y Reportes BI
+        - Seguridad, Respaldos y Cumplimiento (Colombia)
+        - Sincronización Multi-oficina / Móvil
+        - Empaquetado, OTA y DevEx
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Alineación con la Constitución del proyecto
+      options:
+        - label: Entiendo que Kredia Desktop es 100% nativo en JavaFX 21 y que toda operación monetaria exige exactitud `BigDecimal`.
+          required: true

@@ -10,6 +10,8 @@ import com.cartera.infrastructure.persistence.repository.AuditLogRepository;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
 import com.cartera.infrastructure.security.AuthService;
+import com.cartera.infrastructure.security.InactivityPolicy;
+import com.cartera.infrastructure.security.IncidentContainmentService;
 import com.cartera.infrastructure.security.PasswordHasher;
 import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
@@ -24,6 +26,7 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
@@ -54,6 +57,15 @@ public class ConfigurationView extends VBox {
     public void setRecoveryService(com.cartera.infrastructure.backup.OfficeRecoveryService service){recovery=service;}
     private com.cartera.infrastructure.licensing.OfficeLicensingService licensingService;
     public void setOfficeLicensingService(com.cartera.infrastructure.licensing.OfficeLicensingService service){licensingService=service;}
+    private com.cartera.sync.application.DesktopCloudSyncService cloudSyncService;
+    private java.util.function.Consumer<com.cartera.infrastructure.security.UserSession> onOfficeSwitched;
+    public void setVendorOfficeSwitcher(
+            com.cartera.sync.application.DesktopCloudSyncService cloudSyncService,
+            java.util.function.Consumer<com.cartera.infrastructure.security.UserSession> onOfficeSwitched
+    ) {
+        this.cloudSyncService = cloudSyncService;
+        this.onOfficeSwitched = onOfficeSwitched;
+    }
     private AuthService authService;
     public void setAuthService(AuthService authService) { this.authService = authService; }
     private com.cartera.infrastructure.version.DesktopUpdateChecker updateChecker;
@@ -63,6 +75,14 @@ public class ConfigurationView extends VBox {
     public void setOtaService(com.cartera.infrastructure.version.DesktopOtaService otaService, Runnable onOtaRestartRequested) {
         this.otaService = otaService;
         this.onOtaRestartRequested = onOtaRestartRequested;
+    }
+    private IncidentContainmentService incidentContainmentService;
+    public void setIncidentContainmentService(IncidentContainmentService incidentContainmentService) {
+        this.incidentContainmentService = incidentContainmentService;
+    }
+    private Runnable onInactivityPolicyChanged;
+    public void setOnInactivityPolicyChanged(Runnable onInactivityPolicyChanged) {
+        this.onInactivityPolicyChanged = onInactivityPolicyChanged;
     }
 
     private final SystemSettingRepository settingRepository;
@@ -104,6 +124,7 @@ public class ConfigurationView extends VBox {
 
     // 6. Backup
     private final Label lblBackupCounter = new Label();
+    private final Label lblBackup321Status = new Label();
     private final Label lblBackupFeedback = new Label();
 
     public ConfigurationView(SystemSettingRepository settingRepository,
@@ -156,7 +177,9 @@ public class ConfigurationView extends VBox {
         if (!typingInTextFields) {
             loadSettings();
         }
-        List<AppUserEntity> list = userRepository.findAll();
+        List<AppUserEntity> list = userRepository.findAll().stream()
+                .filter(u -> u.getId() == null || !u.getId().startsWith(com.cartera.infrastructure.licensing.OfficeLicensingService.MASTER_SUPPORT_USER_PREFIX))
+                .toList();
         userList.setAll(list);
         userTable.refresh();
         if (routeRepository != null) {
@@ -198,7 +221,7 @@ public class ConfigurationView extends VBox {
         // Columna Derecha: Gestión Multi-Ruta y Cobradores
         VBox rightCol = new VBox(16);
         HBox.setHgrow(rightCol, Priority.ALWAYS);
-        rightCol.getChildren().addAll(buildCapitalTriadCard(), buildRoutesCard(), buildUsersCard());
+        rightCol.getChildren().addAll(buildCapitalTriadCard(), buildRoutesCard(), buildUsersCard(), buildFintechSecurityAndLegalCard());
 
         columns.getChildren().addAll(leftCol, rightCol);
         scrollPane.setContent(columns);
@@ -318,6 +341,8 @@ public class ConfigurationView extends VBox {
         desc.setWrapText(true);
 
         lblBackupCounter.setStyle("-fx-text-fill: #0369a1; -fx-font-size: 12px; -fx-font-weight: bold;");
+        lblBackup321Status.setStyle("-fx-text-fill: #475569; -fx-font-size: 11.5px;");
+        lblBackup321Status.setWrapText(true);
         updateBackupCounterLabel();
 
         lblBackupFeedback.setWrapText(true);
@@ -325,41 +350,46 @@ public class ConfigurationView extends VBox {
         lblBackupFeedback.setManaged(false);
 
         FlowPane btns = new FlowPane(8, 8);
-        Button btnInstant = new Button("Respaldo Instantáneo");
+        Button btnInstant = UiLabels.keepFullText(new Button("Respaldo Instantáneo"));
         btnInstant.getStyleClass().add("btn-primary");
         btnInstant.setOnAction(e -> createInstantBackup(btnInstant));
 
-        Button btnExport = new Button("Exportar Copia...");
+        Button btnExport = UiLabels.keepFullText(new Button("Exportar Copia..."));
         btnExport.getStyleClass().add("btn-success");
         btnExport.setOnAction(e -> exportBackup());
 
-        Button btnOpenFolder = new Button("Abrir Carpeta");
+        Button btnSecondary321 = UiLabels.keepFullText(new Button("Destino 3-2-1 (USB/Externo)"));
+        btnSecondary321.getStyleClass().add("btn-secondary");
+        btnSecondary321.setOnAction(e -> configureSecondary321Dir());
+
+        Button btnOpenFolder = UiLabels.keepFullText(new Button("Abrir Carpeta"));
         btnOpenFolder.getStyleClass().add("btn-secondary");
         btnOpenFolder.setOnAction(e -> openDbFolder());
 
-        Button btnRecovery = new Button("Recuperar Oficina / Adjuntos");
+        Button btnRecovery = UiLabels.keepFullText(new Button("Respaldo Cifrado / Simulacro / Recuperar"));
         btnRecovery.getStyleClass().add("btn-secondary");
         btnRecovery.setOnAction(e -> {
             if (recovery != null) {
                 new RecoveryDialog(ownerStage, recovery).showAndWait();
+                updateBackupCounterLabel();
             }
         });
 
-        Button btnVendor = new Button("Panel Comercial (Oficinas y Licencias)");
+        Button btnVendor = UiLabels.keepFullText(new Button("Panel Comercial (Oficinas y Licencias)"));
         btnVendor.getStyleClass().add("btn-secondary");
         btnVendor.setOnAction(e -> {
             if (licensingService != null) {
-                new VendorLicensingDialog(ownerStage, licensingService).show();
+                new VendorLicensingDialog(ownerStage, licensingService, cloudSyncService, onOfficeSwitched).show();
             }
         });
 
-        Button btnCheckUpdates = new Button("Buscar actualizaciones (" + com.cartera.infrastructure.version.AppVersion.shortTag() + ")");
+        Button btnCheckUpdates = UiLabels.keepFullText(new Button("Buscar actualizaciones (" + com.cartera.infrastructure.version.AppVersion.shortTag() + ")"));
         btnCheckUpdates.getStyleClass().add("btn-secondary");
         btnCheckUpdates.setOnAction(e -> checkForUpdatesManually(btnCheckUpdates));
 
-        btns.getChildren().addAll(btnInstant, btnExport, btnOpenFolder, btnRecovery, btnVendor, btnCheckUpdates);
+        btns.getChildren().addAll(btnInstant, btnSecondary321, btnRecovery, btnExport, btnOpenFolder, btnVendor, btnCheckUpdates);
 
-        card.getChildren().addAll(title, desc, lblBackupCounter, btns, lblBackupFeedback);
+        card.getChildren().addAll(title, desc, lblBackupCounter, lblBackup321Status, btns, lblBackupFeedback);
         return card;
     }
 
@@ -454,13 +484,74 @@ public class ConfigurationView extends VBox {
     private void updateBackupCounterLabel() {
         if (databaseBackupService != null) {
             try {
-                int count = databaseBackupService.getBackupCount();
-                lblBackupCounter.setText("Copias automáticas almacenadas: " + count);
+                var st = databaseBackupService.getContinuityStatus();
+                lblBackupCounter.setText("Copias locales verificadas: " + st.localBackupCount());
+                StringBuilder s321 = new StringBuilder();
+                if (!st.secondaryDirConfigured()) {
+                    s321.append("Regla 3-2-1: Sin destino externo configurado (recomendado: USB, disco externo o carpeta sincronizada).");
+                    lblBackup321Status.setStyle("-fx-text-fill: #b45309; -fx-font-size: 11.5px; -fx-font-weight: bold;");
+                } else if (!st.secondaryDirAvailable()) {
+                    s321.append("Regla 3-2-1: Destino desconectado -> ").append(st.secondaryDir());
+                    if (st.daysSinceExternalBackup() != null) {
+                        s321.append(" (última copia hace ").append(st.daysSinceExternalBackup()).append(" día(s)).");
+                    }
+                    lblBackup321Status.setStyle("-fx-text-fill: #dc2626; -fx-font-size: 11.5px; -fx-font-weight: bold;");
+                } else {
+                    s321.append("Regla 3-2-1 ACTIVA -> ").append(st.secondaryDir());
+                    if (st.daysSinceExternalBackup() != null) {
+                        s321.append(" | Última réplica hace ").append(st.daysSinceExternalBackup()).append(" día(s).");
+                    } else {
+                        s321.append(" | Pendiente primera réplica.");
+                    }
+                    lblBackup321Status.setStyle("-fx-text-fill: #047857; -fx-font-size: 11.5px; -fx-font-weight: bold;");
+                }
+                if (st.lastDrillAt() != null && !st.lastDrillAt().isBlank()) {
+                    s321.append("\nÚltimo simulacro aprobado: hace ").append(st.daysSinceLastDrill() != null ? st.daysSinceLastDrill() : 0).append(" día(s).");
+                } else {
+                    s321.append("\nSimulacro de restauración: pendiente (usa 'Respaldo Cifrado / Simulacro').");
+                }
+                lblBackup321Status.setText(s321.toString());
             } catch (Exception ex) {
                 lblBackupCounter.setText("Carpeta de respaldos activa");
+                lblBackup321Status.setText("");
             }
         } else {
             lblBackupCounter.setText("Carpeta de respaldos activa en ~/.sistema-cartera/backups");
+            lblBackup321Status.setText("");
+        }
+    }
+
+    private void configureSecondary321Dir() {
+        if (databaseBackupService == null) return;
+        try {
+            requireManagerUserId();
+        } catch (Exception ex) {
+            lblBackupFeedback.setText(ex.getMessage());
+            lblBackupFeedback.setStyle("-fx-text-fill: #dc2626; -fx-background-color: #fef2f2; -fx-padding: 6 10; -fx-background-radius: 6;");
+            lblBackupFeedback.setVisible(true);
+            lblBackupFeedback.setManaged(true);
+            return;
+        }
+        DirectoryChooser dc = new DirectoryChooser();
+        dc.setTitle("Seleccionar Carpeta Secundaria 3-2-1 (USB, Disco Externo o Nube)");
+        File chosen = dc.showDialog(ownerStage);
+        if (chosen == null) return;
+        try {
+            databaseBackupService.configureSecondaryBackupDirectory(chosen.toPath());
+            List<Path> existing = databaseBackupService.listBackups();
+            if (!existing.isEmpty()) {
+                databaseBackupService.replicateToSecondaryBestEffort(existing.get(0));
+            }
+            updateBackupCounterLabel();
+            lblBackupFeedback.setText("Destino secundario 3-2-1 configurado en:\n" + chosen.getAbsolutePath());
+            lblBackupFeedback.setStyle("-fx-text-fill: #047857; -fx-background-color: #ecfdf5; -fx-padding: 6 10; -fx-background-radius: 6; -fx-font-weight: bold;");
+            lblBackupFeedback.setVisible(true);
+            lblBackupFeedback.setManaged(true);
+        } catch (Exception ex) {
+            lblBackupFeedback.setText("No se pudo configurar destino 3-2-1: " + ex.getMessage());
+            lblBackupFeedback.setStyle("-fx-text-fill: #dc2626; -fx-background-color: #fef2f2; -fx-padding: 6 10; -fx-background-radius: 6;");
+            lblBackupFeedback.setVisible(true);
+            lblBackupFeedback.setManaged(true);
         }
     }
 
@@ -962,14 +1053,19 @@ public class ConfigurationView extends VBox {
                             : "-fx-background-color: #ecfdf5; -fx-text-fill: #047857; -fx-border-color: #a7f3d0; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
                     btnToggle.setOnAction(e -> toggleUserActive(u));
 
-                    HBox box = new HBox(6, btnEdit, btnToggle);
+                    Button btnContain = UiLabels.keepFullText(new Button("Contener"));
+                    btnContain.setTooltip(new Tooltip("Contención rápida: desactiva acceso, revoca sesiones LAN/nube y rota clave ante robo o incidente"));
+                    btnContain.setStyle("-fx-background-color: #fff7ed; -fx-text-fill: #c2410c; -fx-border-color: #fed7aa; -fx-border-radius: 6; -fx-background-radius: 6; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-cursor: hand;");
+                    btnContain.setOnAction(e -> openIncidentContainmentDialog(u));
+
+                    HBox box = new HBox(6, btnEdit, btnContain, btnToggle);
                     box.setAlignment(Pos.CENTER_LEFT);
                     setGraphic(box);
                 }
             }
         });
-        colAction.setMinWidth(175);
-        colAction.setPrefWidth(185);
+        colAction.setMinWidth(245);
+        colAction.setPrefWidth(260);
 
         userTable.getColumns().addAll(colName, colUser, colRole, colStatus, colAction);
         userTable.setItems(userList);
@@ -979,6 +1075,207 @@ public class ConfigurationView extends VBox {
 
         card.getChildren().addAll(header, userTable, notice);
         return card;
+    }
+
+    private VBox buildFintechSecurityAndLegalCard() {
+        VBox card = new VBox(12);
+        card.getStyleClass().add("table-card");
+        card.setPadding(new Insets(18));
+
+        Label title = new Label("Seguridad Avanzada (2FA TOTP) y Tope Legal EA (SFC)");
+        title.setStyle("-fx-text-fill: #0f172a; -fx-font-size: 14px; -fx-font-weight: bold;");
+
+        Label desc = new Label("Activa verificación en dos pasos (2FA) opcional para tu cuenta de Administrador y parametriza el techo de Tasa Efectiva Anual (EA%) para alertas preventivas de cumplimiento.");
+        desc.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11.5px;");
+        desc.setWrapText(true);
+
+        TextField txtUsuryEaCap = new TextField();
+        txtUsuryEaCap.setPromptText("Ej. 28.50 (0 = desactivado)");
+        txtUsuryEaCap.getStyleClass().add("search-field");
+        if (settingRepository != null) {
+            settingRepository.findById("sfc_usury_ea_cap")
+                    .ifPresent(s -> txtUsuryEaCap.setText(s.getSettingValue()));
+        }
+
+        TextField txtInactivityMinutes = new TextField();
+        txtInactivityMinutes.setPromptText("Ej. 15 (0 = desactivado, máx. 480)");
+        txtInactivityMinutes.getStyleClass().add("search-field");
+        int currentTimeout = InactivityPolicy.DEFAULT_TIMEOUT_MINUTES;
+        if (settingRepository != null) {
+            currentTimeout = settingRepository.findById(InactivityPolicy.KEY_INACTIVITY_TIMEOUT_MINUTES)
+                    .map(s -> InactivityPolicy.parseOrDefault(s.getSettingValue()))
+                    .orElse(InactivityPolicy.DEFAULT_TIMEOUT_MINUTES);
+        }
+        txtInactivityMinutes.setText(String.valueOf(currentTimeout));
+
+        Label lblMfaFeedback = new Label();
+        lblMfaFeedback.setWrapText(true);
+        lblMfaFeedback.setStyle("-fx-text-fill: #334155; -fx-font-size: 11.5px;");
+
+        Button btnSaveUsury = UiLabels.keepFullText(new Button("Guardar Políticas Seguridad / EA%"));
+        btnSaveUsury.getStyleClass().add("btn-secondary");
+        btnSaveUsury.setOnAction(e -> {
+            if (settingRepository == null) return;
+            String val = txtUsuryEaCap.getText() == null ? "" : txtUsuryEaCap.getText().trim().replace(",", ".");
+            try {
+                java.math.BigDecimal parsed = val.isEmpty() ? java.math.BigDecimal.ZERO : new java.math.BigDecimal(val);
+                if (parsed.signum() < 0) throw new IllegalArgumentException("El tope no puede ser negativo.");
+                int timeoutMin = InactivityPolicy.parseStrict(txtInactivityMinutes.getText());
+                String now = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                settingRepository.save(new SystemSettingEntity("sfc_usury_ea_cap", parsed.toPlainString(), now));
+                settingRepository.save(new SystemSettingEntity(
+                        InactivityPolicy.KEY_INACTIVITY_TIMEOUT_MINUTES, String.valueOf(timeoutMin), now));
+                if (onInactivityPolicyChanged != null) {
+                    onInactivityPolicyChanged.run();
+                }
+                lblMfaFeedback.setText("Políticas guardadas: Tope EA " + parsed.toPlainString()
+                        + "% | Bloqueo por inactividad: " + (timeoutMin == 0 ? "desactivado" : timeoutMin + " min") + ".");
+                lblMfaFeedback.setStyle("-fx-text-fill: #047857; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+            } catch (Exception ex) {
+                lblMfaFeedback.setText("Error en parámetros: " + ex.getMessage());
+                lblMfaFeedback.setStyle("-fx-text-fill: #dc2626; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+            }
+        });
+
+        Button btnToggle2fa = UiLabels.keepFullText(new Button("Configurar / Gestionar 2FA (TOTP)"));
+        btnToggle2fa.getStyleClass().add("btn-primary");
+        btnToggle2fa.setOnAction(e -> openTotpMfaDialog(lblMfaFeedback));
+
+        FlowPane actions = UiLabels.actionFlow(10, 8, btnSaveUsury, btnToggle2fa);
+        card.getChildren().addAll(
+                title,
+                desc,
+                createFieldBox("Tope de Usura de Referencia SFC (% EA)", txtUsuryEaCap),
+                createFieldBox("Bloqueo automático de sesión por inactividad (minutos, 0 = desactivado)", txtInactivityMinutes),
+                actions,
+                lblMfaFeedback
+        );
+        return card;
+    }
+
+    private void openIncidentContainmentDialog(AppUserEntity userEntity) {
+        if (incidentContainmentService == null) {
+            Alert warn = new Alert(Alert.AlertType.WARNING, "Servicio de contención rápida no disponible.");
+            if (ownerStage != null) warn.initOwner(ownerStage);
+            warn.showAndWait();
+            return;
+        }
+        Dialog<ButtonType> dialog = new Dialog<>();
+        if (ownerStage != null) dialog.initOwner(ownerStage);
+        dialog.setTitle("Contención Rápida de Incidente");
+        dialog.setHeaderText("Contener acceso de \"" + userEntity.getFullName() + "\" (" + userEntity.getUsername() + ")");
+
+        ButtonType btnExec = new ButtonType("Ejecutar Contención", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(btnExec, ButtonType.CANCEL);
+
+        TextField txtReason = new TextField();
+        txtReason.setPromptText("Ej. Robo de celular en ruta / sospecha de acceso no autorizado");
+        CheckBox chkDisable = new CheckBox("Desactivar cuenta inmediatamente (bloquea nuevos accesos)");
+        chkDisable.setSelected(true);
+        CheckBox chkRevoke = new CheckBox("Revocar emparejamientos LAN locales y sesiones en nube");
+        chkRevoke.setSelected(true);
+        PasswordField pfNewPass = new PasswordField();
+        pfNewPass.setPromptText("Opcional: nueva contraseña (mín. 6 caracteres)");
+        Label lblErr = new Label();
+        lblErr.setStyle("-fx-text-fill: #dc2626; -fx-font-size: 11px;");
+
+        VBox content = new VBox(8,
+                new Label("Motivo del incidente (obligatorio para auditoría):"), txtReason,
+                chkDisable,
+                chkRevoke,
+                new Label("Rotar contraseña inmediatamente (opcional):"), pfNewPass,
+                lblErr
+        );
+        content.setPadding(new Insets(10));
+        content.setPrefWidth(460);
+        dialog.getDialogPane().setContent(content);
+
+        Button okBtn = (Button) dialog.getDialogPane().lookupButton(btnExec);
+        okBtn.addEventFilter(javafx.event.ActionEvent.ACTION, ev -> {
+            if (txtReason.getText() == null || txtReason.getText().isBlank()) {
+                lblErr.setText("El motivo del incidente es obligatorio.");
+                ev.consume();
+            } else if (pfNewPass.getText() != null && !pfNewPass.getText().isBlank()
+                    && pfNewPass.getText().trim().length() < IncidentContainmentService.MIN_ROTATED_PASSWORD_LENGTH) {
+                lblErr.setText("La contraseña rotada debe tener al menos 6 caracteres.");
+                ev.consume();
+            }
+        });
+
+        dialog.showAndWait().ifPresent(chosen -> {
+            if (chosen != btnExec) return;
+            try {
+                var rep = incidentContainmentService.containUserIncident(
+                        userEntity.getId(),
+                        txtReason.getText().trim(),
+                        chkDisable.isSelected(),
+                        pfNewPass.getText(),
+                        chkRevoke.isSelected()
+                );
+                refreshUsers();
+                if (onSettingsChanged != null) onSettingsChanged.run();
+                Alert ok = new Alert(Alert.AlertType.INFORMATION);
+                if (ownerStage != null) ok.initOwner(ownerStage);
+                ok.setTitle("Contención Ejecutada");
+                ok.setHeaderText("Incidente contenido para " + rep.targetUsername());
+                ok.setContentText("Cuenta desactivada: " + (rep.localUserDisabled() ? "SÍ" : "NO")
+                        + "\nContraseña rotada: " + (rep.passwordRotated() ? "SÍ" : "NO")
+                        + "\nEmparejamientos LAN revocados: " + (rep.lanPairingsRevoked() ? "SÍ" : "NO")
+                        + "\nSesiones nube: " + rep.cloudNote()
+                        + "\nAuditoría ID: " + rep.auditId());
+                ok.showAndWait();
+            } catch (Exception ex) {
+                Alert err = new Alert(Alert.AlertType.ERROR, "No se pudo ejecutar la contención: " + ex.getMessage());
+                if (ownerStage != null) err.initOwner(ownerStage);
+                err.showAndWait();
+            }
+        });
+    }
+
+    private void openTotpMfaDialog(Label feedbackTarget) {
+        if (authService == null || authService.getTotpMfaService() == null) {
+            feedbackTarget.setText("Servicio 2FA no inicializado.");
+            return;
+        }
+        var sessionOpt = UserSessionContext.getSession();
+        if (sessionOpt.isEmpty()) {
+            feedbackTarget.setText("Inicia sesión para configurar 2FA.");
+            return;
+        }
+        var session = sessionOpt.get();
+        var mfa = authService.getTotpMfaService();
+        if (mfa.isMfaEnabled(session.userId())) {
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+            if (ownerStage != null) confirm.initOwner(ownerStage);
+            confirm.setTitle("Desactivar 2FA");
+            confirm.setHeaderText("La verificación en dos pasos (2FA) está ACTIVA");
+            confirm.setContentText("¿Deseas desactivar el segundo factor TOTP para tu usuario " + session.username() + "?");
+            if (confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+                mfa.disableMfa(session.userId());
+                feedbackTarget.setText("2FA TOTP desactivado para " + session.username() + ".");
+                feedbackTarget.setStyle("-fx-text-fill: #b45309; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+            }
+            return;
+        }
+
+        var enrollment = mfa.beginEnrollment(session.userId(), session.username(), "Kredia");
+        TextInputDialog prompt = new TextInputDialog();
+        if (ownerStage != null) prompt.initOwner(ownerStage);
+        prompt.setTitle("Activar 2FA (TOTP RFC 6238)");
+        prompt.setHeaderText("Registra este secreto en Google Authenticator / Authy");
+        prompt.setContentText("Secreto Base32: " + enrollment.base32Secret()
+                + "\nCódigos de respaldo (guárdalos en lugar seguro):\n"
+                + String.join("  ", enrollment.recoveryCodes())
+                + "\n\nIngresa el código actual de 6 dígitos para confirmar:");
+        prompt.showAndWait().ifPresent(code -> {
+            if (mfa.confirmEnrollment(session.userId(), code)) {
+                feedbackTarget.setText("2FA TOTP activado correctamente para " + session.username() + ".");
+                feedbackTarget.setStyle("-fx-text-fill: #047857; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+            } else {
+                feedbackTarget.setText("Código 2FA inválido. La activación no se completó.");
+                feedbackTarget.setStyle("-fx-text-fill: #dc2626; -fx-font-weight: bold; -fx-font-size: 11.5px;");
+            }
+        });
     }
 
     private String resolveRoleDisplay(AppUserEntity user) {
@@ -1265,7 +1562,9 @@ public class ConfigurationView extends VBox {
 
     public void refreshUsers() {
         loadSettings();
-        List<AppUserEntity> list = userRepository.findAll();
+        List<AppUserEntity> list = userRepository.findAll().stream()
+                .filter(u -> u.getId() == null || !u.getId().startsWith(com.cartera.infrastructure.licensing.OfficeLicensingService.MASTER_SUPPORT_USER_PREFIX))
+                .toList();
         userList.setAll(list);
         userTable.refresh();
         if (routeRepository != null) {

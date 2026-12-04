@@ -60,3 +60,13 @@ yarn-error.*
 
 dist-*/
 *.hbc
+
+# Kredia runtime, backup & temporary artifacts
+supabase/.temp/
+*.kredia-backup
+*.partial
+*.partial-*
+*.db-wal
+*.db-shm
+.specify/bugs/*/scratch/
+

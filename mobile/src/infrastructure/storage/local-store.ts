@@ -637,12 +637,19 @@ class LocalStore {
         }
 
       this.alignScenarioDatesIfNeeded();
+      const installmentsReconciled = this.reconcileInstallmentsWithCompletedPayments();
       const dedupedSettlements = this.deduplicateSettlements(this.settlements);
       const settlementsChanged = dedupedSettlements.length !== this.settlements.length;
       if (settlementsChanged) {
         this.settlements = dedupedSettlements;
       }
       const sessionReconciled = this.reconcileActiveSessionWithSettlements(undefined, false);
+      if (installmentsReconciled) {
+        await Promise.all([
+          safeStorage.setItem(STORAGE_KEYS.INSTALLMENTS, JSON.stringify(this.installments)),
+          safeStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(this.loans)),
+        ]);
+      }
       if (settlementsChanged) {
         await safeStorage.setItem(STORAGE_KEYS.SETTLEMENTS, JSON.stringify(this.settlements));
       }
@@ -1287,6 +1294,7 @@ class LocalStore {
       this.promises = [];
       this.nonPaymentVisits = [];
       this.activeSession = null;
+      this.reconcileInstallmentsWithCompletedPayments();
       this.reconcileActiveSessionWithSettlements(undefined, false);
     }
 
@@ -1591,11 +1599,19 @@ class LocalStore {
     const isTerminalLoanStatus = (status?: string): boolean =>
       status === 'PAID' || status === 'RENEWED' || status === 'CANCELLED';
 
-    const loansWithRemoteReversal = new Set(
-      remote.payments
-        .filter((p) => p.status === 'REVERSED')
-        .map((p) => p.loanId)
-    );
+    const localPaymentStatusById = new Map<string, string>();
+    for (const lp of this.payments) {
+      localPaymentStatusById.set(lp.id, lp.status);
+    }
+    const newlyReversedLoanIds = new Set<string>();
+    for (const rp of remote.payments) {
+      if (rp.status === 'REVERSED') {
+        const prevStatus = localPaymentStatusById.get(rp.id);
+        if (prevStatus && prevStatus !== 'REVERSED') {
+          newlyReversedLoanIds.add(rp.loanId);
+        }
+      }
+    }
 
     if (remote.users.length > 0) this.users = mergeById(this.users, remote.users);
     if (remote.routes.length > 0) {
@@ -1623,10 +1639,10 @@ class LocalStore {
         const localInst = instMap.get(remoteInst.id);
         if (
           localInst &&
-          !loansWithRemoteReversal.has(remoteInst.loanId) &&
+          !newlyReversedLoanIds.has(remoteInst.loanId) &&
           (localInst.paidAmount || 0) > (remoteInst.paidAmount || 0)
         ) {
-          // Preservar cuota local más adelantada si no hubo reverso remoto
+          // Preservar cuota local más adelantada salvo cuando se propaga un reverso NUEVO en esta sincronización
           continue;
         }
         instMap.set(remoteInst.id, remoteInst);
@@ -1742,6 +1758,11 @@ class LocalStore {
       }
     }
 
+    // Invariante canónica de amortización:
+    // Garantizar que ningún crédito activo/en mora quede con SUM(cuotas.paidAmount) < SUM(pagos COMPLETED)
+    // tras fusionar cuotas desde un dispositivo con caché atrasada (mantiene paridad exacta Base + Cartera = Administrativo).
+    this.reconcileInstallmentsWithCompletedPayments();
+
     // Consolidar liquidaciones únicas por (routeId, date) y reconciliar la jornada activa
     // para que un cierre ya sellado (local o en Supabase) jamás retroceda ni se duplique.
     this.settlements = this.deduplicateSettlements(this.settlements, remoteSettlementIds);
@@ -1769,6 +1790,73 @@ class LocalStore {
         : []),
     ]);
     this.notify(false);
+  }
+
+  /**
+   * Reconcilia determinísticamente en orden FIFO (installmentNumber ASC) cualquier crédito
+   * no anulado ni renovado cuyas cuotas tengan SUM(paidAmount) < SUM(pagos COMPLETED).
+   * Impide que un dispositivo con caché atrasada borre amortización y rompa la paridad
+   * entre Base en Caja, Cartera en Calle y Patrimonio Administrativo.
+   */
+  private reconcileInstallmentsWithCompletedPayments(): boolean {
+    const completedByLoan = new Map<string, number>();
+    for (const p of this.payments) {
+      if (p.status === 'COMPLETED' && p.loanId && (p.amountReceived || 0) > 0) {
+        completedByLoan.set(p.loanId, (completedByLoan.get(p.loanId) || 0) + Math.round(p.amountReceived));
+      }
+    }
+    if (completedByLoan.size === 0) return false;
+
+    const renewedPrevIds = new Set(this.renewals.map((r) => r.previousLoanId).filter(Boolean));
+    let anyChanged = false;
+
+    for (const [loanId, completedSum] of completedByLoan.entries()) {
+      if (renewedPrevIds.has(loanId)) continue;
+      const loan = this.loans.find((l) => l.id === loanId);
+      if (!loan || loan.status === 'CANCELLED' || loan.status === 'RENEWED') continue;
+
+      const loanInsts = this.installments
+        .filter((i) => i.loanId === loanId)
+        .sort((a, b) => a.installmentNumber - b.installmentNumber);
+      if (loanInsts.length === 0) continue;
+
+      const currentPaidSum = loanInsts.reduce((sum, i) => sum + Math.round(i.paidAmount || 0), 0);
+      let deficit = Math.round(completedSum - currentPaidSum);
+      if (deficit <= 0) continue;
+
+      const updatedById = new Map<string, Installment>();
+      for (const inst of loanInsts) {
+        if (deficit <= 0) break;
+        const expected = Math.round(inst.expectedAmount || 0);
+        const paid = Math.round(inst.paidAmount || 0);
+        const pending = Math.max(0, expected - paid);
+        if (pending <= 0) continue;
+
+        const apply = Math.min(deficit, pending);
+        const newPaid = paid + apply;
+        const newPending = Math.max(0, expected - newPaid);
+        updatedById.set(inst.id, {
+          ...inst,
+          paidAmount: newPaid,
+          pendingAmount: newPending,
+          status: newPending <= 0 ? 'PAGADA' : 'PARCIAL',
+        });
+        deficit -= apply;
+      }
+
+      if (updatedById.size > 0) {
+        anyChanged = true;
+        this.installments = this.installments.map((inst) => updatedById.get(inst.id) || inst);
+        const allPaid = this.installments
+          .filter((i) => i.loanId === loanId)
+          .every((i) => (i.pendingAmount || 0) <= 0);
+        if (allPaid && loan.status !== 'PAID') {
+          this.loans = this.loans.map((l) => (l.id === loanId ? { ...l, status: 'PAID' } : l));
+        }
+      }
+    }
+
+    return anyChanged;
   }
 
   public async saveUsersAndRoutes(users: User[], routes: Route[]): Promise<void> {

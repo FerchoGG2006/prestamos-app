@@ -71,6 +71,11 @@ export interface Customer {
   photoUri?: string;
   videoUri?: string;
   mediaType?: 'PHOTO' | 'VIDEO' | 'NONE';
+  habeasDataAcceptedAt?: string;
+  habeasDataPolicyVersion?: string;
+  habeasDataEvidence?: string;
+  isAnonymized?: boolean;
+  anonymizedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -108,6 +113,8 @@ export interface Loan {
   installmentAmount: number;// Valor de cada cuota (totalAgreed / installmentCount)
   frequency: LoanFrequency;
   fixedDueDate?: string;    // Fecha única de vencimiento cuando frequency === 'FIXED_DATE'
+  amortizationType?: 'FLAT' | 'FRENCH';
+  effectiveAnnualRate?: number;
 
   startDate: string;        // YYYY-MM-DD
   endDate: string;          // YYYY-MM-DD
@@ -156,6 +163,9 @@ export interface Payment {
   notes?: string;
   status: PaymentStatus;
   annulmentReason?: string;
+  geoLat?: number;
+  geoLng?: number;
+  geoAccuracyM?: number;
   createdAt: string;
 }
 

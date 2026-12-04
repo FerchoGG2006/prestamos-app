@@ -56,6 +56,8 @@ public class LanSyncServerService {
     private int activePort = DEFAULT_PORT;
     private volatile Runnable onSyncReceivedCallback;
     private volatile String requiredSyncPin = null;
+    private volatile boolean requireHmacSignature = false;
+    private static final long MAX_HMAC_SKEW_SECONDS = 300L;
 
     public LanSyncServerService(MobileSyncProcessorService syncProcessorService,com.cartera.infrastructure.security.FinancialAccess access,com.cartera.infrastructure.persistence.repository.RouteRepository routes) {
         this.access=access;this.routes=routes;
@@ -64,6 +66,23 @@ public class LanSyncServerService {
 
     public void setRequiredSyncPin(String syncPin) {
         this.requiredSyncPin = (syncPin != null && !syncPin.isBlank()) ? syncPin.trim() : null;
+    }
+
+    public void setRequireHmacSignature(boolean requireHmacSignature) {
+        this.requireHmacSignature = requireHmacSignature;
+    }
+
+    /** Calcula la firma HMAC-SHA256 canónica anti-replay para peticiones LAN (METHOD|PATH|TIMESTAMP). */
+    public static String computeHmacSignature(String pin, String method, String path, long epochSeconds) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(pin.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String canonical = (method == null ? "GET" : method.toUpperCase(Locale.ROOT)) + "|"
+                    + (path == null ? "" : path) + "|" + epochSeconds;
+            return java.util.HexFormat.of().formatHex(mac.doFinal(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Error calculando HMAC LAN", ex);
+        }
     }
 
     public void setOnSyncReceivedCallback(Runnable callback) {
@@ -261,7 +280,7 @@ public class LanSyncServerService {
     private void addCorsHeaders(HttpExchange exchange) {
         exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Office-Sync-Pin");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Office-Sync-Pin, X-Kredia-Timestamp, X-Kredia-Signature");
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
     }
 
@@ -283,9 +302,38 @@ public class LanSyncServerService {
         if (expectedPin == null || expectedPin.isBlank()) {
             return false;
         }
+        String tsHeader = exchange.getRequestHeaders().getFirst("X-Kredia-Timestamp");
+        String sigHeader = exchange.getRequestHeaders().getFirst("X-Kredia-Signature");
+        if (tsHeader != null && !tsHeader.isBlank() && sigHeader != null && !sigHeader.isBlank()) {
+            try {
+                long ts = Long.parseLong(tsHeader.trim());
+                long nowSec = java.time.Instant.now().getEpochSecond();
+                if (Math.abs(nowSec - ts) > MAX_HMAC_SKEW_SECONDS) {
+                    return false; // Anti-replay: ventana expirada
+                }
+                String expectedSig = computeHmacSignature(expectedPin, exchange.getRequestMethod(), exchange.getRequestURI().getPath(), ts);
+                return java.security.MessageDigest.isEqual(
+                        expectedSig.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8),
+                        sigHeader.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8)
+                );
+            } catch (Exception ex) {
+                return false;
+            }
+        }
+        if (requireHmacSignature) {
+            return false;
+        }
         String headerPin = exchange.getRequestHeaders().getFirst("X-Office-Sync-Pin");
         String queryPin = extractQueryParam(exchange.getRequestURI(), "pin");
-        return expectedPin.equals(headerPin) || expectedPin.equals(queryPin);
+        return constantTimePinEquals(expectedPin, headerPin) || constantTimePinEquals(expectedPin, queryPin);
+    }
+
+    private static boolean constantTimePinEquals(String expected, String provided) {
+        if (expected == null || provided == null) return false;
+        return java.security.MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                provided.getBytes(StandardCharsets.UTF_8)
+        );
     }
 
     private void handleStatus(HttpExchange exchange) throws IOException {

@@ -9,27 +9,55 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Acción a ejecutar en Expo (update OTA o compilar APK)'
+        description: 'Acción a ejecutar en Expo (preview-ota, production-ota, build-preview-apk, build-production-aab)'
         required: true
-        default: 'update'
+        default: 'preview-ota'
         type: choice
         options:
-          - update
+          - preview-ota
+          - production-ota
           - build-preview-apk
           - build-production-aab
 
 jobs:
-  eas:
-    name: Sync with expo.dev (cartera-movil)
+  verify:
+    name: Verify TypeScript, Finance & Security Suite
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: mobile
     steps:
-      - name: Checkout repository (FerchoGG2006/prestamos-app)
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript typecheck gate
+        run: npm run typecheck
+
+      - name: Finance, sync & security regression gate
+        run: npm run test:finance
+
+  eas-deploy:
+    name: Controlled EAS Release (cartera-movil)
+    needs: verify
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,18 +73,21 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Verify renewal finance regressions (isolated storage)
-        run: npm run test:finance
-
-      - name: Publish EAS Update (OTA) & iPhone WebClip Deploy on push or manual trigger
-        if: github.event_name == 'push' || github.event.inputs.action == 'update'
+      - name: Publish Preview OTA (automatic on verified push or preview-ota)
+        if: github.event_name == 'push' || github.event.inputs.action == 'preview-ota'
         env:
           EAS_SKIP_AUTO_FINGERPRINT: '1'
         run: |
-          npx eas-cli update --branch preview --environment preview --message "${{ github.event.head_commit.message || 'Manual OTA Update' }}" --non-interactive
-          npx eas-cli update --branch production --environment production --message "${{ github.event.head_commit.message || 'Manual OTA Update' }}" --non-interactive
+          npx eas-cli update --branch preview --environment preview --message "${{ github.event.head_commit.message || 'Preview OTA Update' }}" --non-interactive
+
+      - name: Publish Production OTA & Web Deploy (explicit manual promotion only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'production-ota'
+        env:
+          EAS_SKIP_AUTO_FINGERPRINT: '1'
+        run: |
+          npx eas-cli update --branch production --environment production --message "${{ github.event.head_commit.message || 'Verified Production OTA Update' }}" --non-interactive
           npx expo export -p web
-          cp public/apple-touch-icon.png dist/apple-touch-icon.png
+          cp public/*.png dist/
           cp public/manifest.json dist/manifest.json
           npx eas-cli deploy --prod --non-interactive
 

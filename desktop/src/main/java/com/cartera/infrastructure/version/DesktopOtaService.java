@@ -53,6 +53,8 @@ public class DesktopOtaService {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
     private final Path updatesDir;
+    private volatile String trustedPublicKeyBase64 = System.getProperty("kredia.ota.publicKey", "").trim();
+    private volatile boolean requireSignedManifest = "true".equalsIgnoreCase(System.getProperty("kredia.ota.requireSignature", "false"));
 
     public DesktopOtaService() {
         this(Paths.get(System.getProperty("user.home"), ".sistema-cartera", "updates"));
@@ -60,6 +62,27 @@ public class DesktopOtaService {
 
     public DesktopOtaService(Path updatesDir) {
         this.updatesDir = updatesDir;
+    }
+
+    public void configureSignaturePolicy(String publicKeyX509Base64, boolean requireSignedManifest) {
+        this.trustedPublicKeyBase64 = publicKeyX509Base64 == null ? "" : publicKeyX509Base64.trim();
+        this.requireSignedManifest = requireSignedManifest;
+    }
+
+    public boolean verifyManifestSignature(DesktopUpdateChecker.UpdateInfo info) {
+        if (info == null) return false;
+        String sig = info.coreJarSignatureEd25519() == null ? "" : info.coreJarSignatureEd25519().trim();
+        String pubKey = this.trustedPublicKeyBase64;
+        if (pubKey == null || pubKey.isBlank()) {
+            return !requireSignedManifest;
+        }
+        if (sig.isBlank()) {
+            return !requireSignedManifest;
+        }
+        String canonical = OtaSignatureVerifier.canonicalPayload(
+                info.latestVersion(), info.coreJarSha256(), info.coreJarSizeBytes(), info.coreJarUrl()
+        );
+        return OtaSignatureVerifier.verifyBase64(canonical, sig, pubKey);
     }
 
     public Path getUpdatesDir() {
@@ -130,6 +153,10 @@ public class DesktopOtaService {
         if (info.coreJarUrl() == null || info.coreJarUrl().isBlank()
                 || info.coreJarSha256() == null || info.coreJarSha256().isBlank()) {
             return StageResult.fail("El manifiesto no incluye paquete OTA verificable.");
+        }
+        if (!verifyManifestSignature(info)) {
+            LOG.error("Firma criptográfica Ed25519 inválida o ausente en manifiesto OTA v{}", info.latestVersion());
+            return StageResult.fail("Firma criptográfica Ed25519 inválida en el manifiesto OTA; actualización rechazada.");
         }
 
         String safeVer = info.latestVersion().replaceAll("[^0-9A-Za-z._-]", "");

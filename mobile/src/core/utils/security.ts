@@ -1,170 +1,14 @@
 /**
- * UTILIDADES DE SEGURIDAD Y CRIPTOGRAFÍA — KREDIA
- * 
- * Implementación pura en TypeScript compatible con React Native, Expo y Web.
- * 1. Hasheo criptográfico unidireccional SHA-256 con Salt para contraseñas.
- * 2. Cifrado y descifrado de copias de seguridad (Backups) con contraseña.
- * 3. Enmascaramiento de documentos de identidad (Habeas Data / Privacidad en recibos).
+ * UTILIDADES DE SEGURIDAD Y CRIPTOGRAFÍA — KREDIA (ESTÁNDAR FINTECH TIER-1)
+ *
+ * Implementación autocontenida en TypeScript compatible con React Native, Expo, Web y Node:
+ * 1. Derivación unificada PBKDF2-HMAC-SHA256 (65.536 iteraciones, compatible byte a byte con Desktop JavaFX)
+ *    con sal criptográfica (CSPRNG) y verificación en tiempo constante sin retroceso a texto plano.
+ * 2. Cifrado autenticado Encrypt-then-MAC (kredia_backup_enc_v2: PBKDF2 + CTR-HMAC-SHA256 + MAC verificable)
+ *    para copias de seguridad y bóveda de secretos, conservando lectura retrocompatible de v1.
+ * 3. Protección contra fuerza bruta en inicios de sesión (5 intentos en 15 min -> bloqueo de 15 min).
+ * 4. Enmascaramiento de documentos de identidad (Habeas Data / Privacidad en recibos).
  */
-
-// Implementación estándar y autocontenida de SHA-256 en TypeScript
-function sha256(ascii: string): string {
-  function rightRotate(value: number, amount: number): number {
-    return (value >>> amount) | (value << (32 - amount));
-  }
-
-  const mathPow = Math.pow;
-  const maxWord = mathPow(2, 32);
-  let i = 0;
-  let j = 0;
-  let result = '';
-
-  const words: number[] = [];
-  const asciiBitLength = ascii.length * 8;
-
-  let hash: number[] = [];
-  const k: number[] = [];
-  let primeCounter = 0;
-
-  const isComposite: Record<number, boolean> = {};
-  for (let candidate = 2; primeCounter < 64; candidate++) {
-    if (!isComposite[candidate]) {
-      for (i = 0; i < 313; i += candidate) {
-        isComposite[i] = true;
-      }
-      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
-      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
-    }
-  }
-
-  ascii += '\x80';
-  while ((ascii.length % 64) - 56) ascii += '\x00';
-  for (i = 0; i < ascii.length; i++) {
-    j = ascii.charCodeAt(i);
-    if (j >> 8) return '';
-    words[i >> 2] |= j << (((3 - i) % 4) * 8);
-  }
-  words[words.length] = (asciiBitLength / maxWord) | 0;
-  words[words.length] = asciiBitLength;
-
-  for (j = 0; j < words.length; ) {
-    const w = words.slice(j, (j += 16));
-    const oldHash = hash;
-    hash = hash.slice(0, 8);
-
-    for (i = 0; i < 64; i++) {
-      const w15 = w[i - 15];
-      const w2 = w[i - 2];
-
-      const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
-      const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
-      const ch = (hash[4] & hash[5]) ^ (~hash[4] & hash[6]);
-      const maj = (hash[0] & hash[1]) ^ (hash[0] & hash[2]) ^ (hash[1] & hash[2]);
-
-      const temp1 =
-        hash[7] +
-        (rightRotate(hash[4], 6) ^ rightRotate(hash[4], 11) ^ rightRotate(hash[4], 25)) +
-        ch +
-        k[i] +
-        (w[i] =
-          i < 16
-            ? w[i]
-            : (w[i - 16] + s0 + w[i - 7] + s1) | 0);
-      const temp2 =
-        (rightRotate(hash[0], 2) ^ rightRotate(hash[0], 13) ^ rightRotate(hash[0], 22)) + maj;
-
-      hash = [(temp1 + temp2) | 0].concat(hash);
-      hash[4] = (hash[4] + temp1) | 0;
-    }
-
-    for (i = 0; i < 8; i++) {
-      hash[i] = (hash[i] + oldHash[i]) | 0;
-    }
-  }
-
-  for (i = 0; i < 8; i++) {
-    for (j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      result += (b < 16 ? '0' : '') + b.toString(16);
-    }
-  }
-  return result;
-}
-
-/**
- * Genera un Salt pseudo-aleatorio para protección contra tablas arcoíris.
- */
-function generateSalt(length = 16): string {
-  const chars = 'abcdef0123456789';
-  let salt = '';
-  for (let i = 0; i < length; i++) {
-    salt += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return salt;
-}
-
-export const FORBIDDEN_DEFAULT_PASSWORDS = new Set([
-  '123',
-  '1234',
-  '12345',
-  '123456',
-  '000',
-  '0000',
-  '000000',
-  'admin',
-  'password',
-  'cobrador',
-]);
-
-/**
- * Determina si una cadena ya corresponde a un hash criptográfico soportado
- * (`sha256$<salt>$<hash>` del móvil o `<32hex>$<64hex>` PBKDF2 de escritorio).
- */
-export function isHashedPassword(value?: string): boolean {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (trimmed.startsWith('sha256$')) {
-    const parts = trimmed.split('$');
-    return parts.length === 3 && parts[1].length > 0 && parts[2].length === 64;
-  }
-  const parts = trimmed.split('$');
-  return (
-    parts.length === 2 &&
-    /^[0-9a-fA-F]{32}$/.test(parts[0]) &&
-    /^[0-9a-fA-F]{64}$/.test(parts[1])
-  );
-}
-
-/**
- * Valida una contraseña en texto plano con la misma política estricta que LoginView.
- * Retorna mensaje de error si es inválida, o null si es válida.
- */
-export function validateSecurePassword(plainPassword: string, label = 'la contraseña'): string | null {
-  const clean = (plainPassword || '').trim();
-  if (!clean) {
-    return `Ingresa ${label}.`;
-  }
-  if (clean.length < 6) {
-    return `Por seguridad, ${label} debe tener al menos 6 caracteres.`;
-  }
-  if (FORBIDDEN_DEFAULT_PASSWORDS.has(clean.toLowerCase())) {
-    return `Por seguridad, ${label} no puede ser una clave común (como 123456, 000000, admin, cobrador o password).`;
-  }
-  return null;
-}
-
-/**
- * Hashea una contraseña usando SHA-256 con Salt.
- * Formato resultante: sha256$<salt>$<hash>
- * Idempotente: si ya es un hash válido (sha256$ o PBKDF2 de escritorio), lo conserva intacto.
- */
-export function hashPassword(plainPassword: string, customSalt?: string): string {
-  if (!plainPassword) return '';
-  if (isHashedPassword(plainPassword)) return plainPassword.trim();
-  const salt = customSalt || generateSalt(16);
-  const hash = sha256(`${salt}:${plainPassword.trim()}`);
-  return `sha256$${salt}$${hash}`;
-}
 
 // Constantes estándar SHA-256 (FIPS 180-4)
 const SHA256_K = new Uint32Array([
@@ -185,7 +29,7 @@ const SHA256_IV = new Uint32Array([
 function utf8Encode(str: string): Uint8Array {
   const bytes: number[] = [];
   for (let i = 0; i < str.length; i++) {
-    let code = str.charCodeAt(i);
+    const code = str.charCodeAt(i);
     if (code < 0x80) {
       bytes.push(code);
     } else if (code < 0x800) {
@@ -206,6 +50,34 @@ function utf8Encode(str: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+function utf8Decode(bytes: Uint8Array): string {
+  let out = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const c = bytes[i++];
+    if (c < 0x80) {
+      out += String.fromCharCode(c);
+    } else if ((c & 0xe0) === 0xc0 && i < bytes.length) {
+      const c2 = bytes[i++];
+      out += String.fromCharCode(((c & 0x1f) << 6) | (c2 & 0x3f));
+    } else if ((c & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const c2 = bytes[i++];
+      const c3 = bytes[i++];
+      out += String.fromCharCode(((c & 0x0f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f));
+    } else if ((c & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const c2 = bytes[i++];
+      const c3 = bytes[i++];
+      const c4 = bytes[i++];
+      let cp = ((c & 0x07) << 18) | ((c2 & 0x3f) << 12) | ((c3 & 0x3f) << 6) | (c4 & 0x3f);
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
+    } else {
+      out += '\ufffd';
+    }
+  }
+  return out;
+}
+
 function hexToBytes(hex: string): Uint8Array | null {
   if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length % 2 !== 0) return null;
   const out = new Uint8Array(hex.length / 2);
@@ -221,6 +93,17 @@ function bytesToHex(bytes: Uint8Array): string {
     out += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
   }
   return out;
+}
+
+function constantTimeHexEquals(a: string, b: string): boolean {
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  if (la.length !== lb.length || la.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < la.length; i++) {
+    diff |= la.charCodeAt(i) ^ lb.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 function sha256Compress(state: Uint32Array, block: Uint8Array, offset: number, w: Uint32Array): void {
@@ -293,10 +176,118 @@ function sha256Bytes(data: Uint8Array): Uint8Array {
   return out;
 }
 
+function sha256Hex(text: string): string {
+  return bytesToHex(sha256Bytes(utf8Encode(text)));
+}
+
+function hmacSha256Bytes(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const k = key.length > 64 ? sha256Bytes(key) : key;
+  const ipad = new Uint8Array(64 + data.length);
+  const opad = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i++) {
+    const kb = i < k.length ? k[i] : 0;
+    ipad[i] = kb ^ 0x36;
+    opad[i] = kb ^ 0x5c;
+  }
+  ipad.set(data, 64);
+  const inner = sha256Bytes(ipad);
+  opad.set(inner, 64);
+  return sha256Bytes(opad);
+}
+
+/**
+ * Genera bytes aleatorios usando CSPRNG (`crypto.getRandomValues` o módulo `node:crypto`).
+ */
+function getSecureRandomBytes(byteLength: number): Uint8Array {
+  const buf = new Uint8Array(byteLength);
+  const gCrypto = (globalThis as any)?.crypto;
+  if (gCrypto && typeof gCrypto.getRandomValues === 'function') {
+    gCrypto.getRandomValues(buf);
+    return buf;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const nodeCrypto = require('node:crypto');
+    if (nodeCrypto && typeof nodeCrypto.randomBytes === 'function') {
+      const rb: Uint8Array = nodeCrypto.randomBytes(byteLength);
+      buf.set(rb);
+      return buf;
+    }
+  } catch {}
+  // Fallback de emergencia mezclando entropía temporal con SHA-256 encadenado (nunca Math.random plano)
+  let seed = utf8Encode(`${Date.now()}:${Math.random()}:${typeof performance !== 'undefined' ? performance.now() : 0}`);
+  let pos = 0;
+  while (pos < byteLength) {
+    seed = sha256Bytes(seed);
+    const take = Math.min(seed.length, byteLength - pos);
+    buf.set(seed.subarray(0, take), pos);
+    pos += take;
+  }
+  return buf;
+}
+
+/**
+ * Genera un salt criptográfico hexadecimal de `hexLength` caracteres (por defecto 32 hex = 128 bits).
+ */
+export function generateCryptoSalt(hexLength = 32): string {
+  const bytes = getSecureRandomBytes(Math.ceil(hexLength / 2));
+  return bytesToHex(bytes).slice(0, hexLength);
+}
+
+export const FORBIDDEN_DEFAULT_PASSWORDS = new Set([
+  '123',
+  '1234',
+  '12345',
+  '123456',
+  '000',
+  '0000',
+  '000000',
+  'admin',
+  'password',
+  'cobrador',
+]);
+
+/**
+ * Determina si una cadena ya corresponde a un hash criptográfico soportado
+ * (`<32hex>$<64hex>` PBKDF2-HMAC-SHA256 unificado o legado `sha256$<salt>$<hash>`).
+ */
+export function isHashedPassword(value?: string): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (trimmed.startsWith('sha256$')) {
+    const parts = trimmed.split('$');
+    return parts.length === 3 && parts[1].length > 0 && parts[2].length === 64;
+  }
+  const parts = trimmed.split('$');
+  return (
+    parts.length === 2 &&
+    /^[0-9a-fA-F]{32}$/.test(parts[0]) &&
+    /^[0-9a-fA-F]{64}$/.test(parts[1])
+  );
+}
+
+/**
+ * Valida una contraseña en texto plano con política estricta.
+ * Retorna mensaje de error si es inválida, o null si es válida.
+ */
+export function validateSecurePassword(plainPassword: string, label = 'la contraseña'): string | null {
+  const clean = (plainPassword || '').trim();
+  if (!clean) {
+    return `Ingresa ${label}.`;
+  }
+  if (clean.length < 6) {
+    return `Por seguridad, ${label} debe tener al menos 6 caracteres.`;
+  }
+  if (FORBIDDEN_DEFAULT_PASSWORDS.has(clean.toLowerCase())) {
+    return `Por seguridad, ${label} no puede ser una clave común (como 123456, 000000, admin, cobrador o password).`;
+  }
+  return null;
+}
+
 /**
  * PBKDF2-HMAC-SHA256 (32 bytes / 256 bits) compatible byte a byte con PasswordHasher.java (Desktop).
  */
-function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65536): string {
+function pbkdf2HmacSha256Bytes(password: string, salt: Uint8Array, iterations = 65536): Uint8Array {
   const w = new Uint32Array(64);
   let keyBytes = utf8Encode(password);
   if (keyBytes.length > 64) {
@@ -320,7 +311,6 @@ function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65
   const outerState = new Uint32Array(8);
   const block64 = new Uint8Array(64);
 
-  // U1 = HMAC(key, salt || INT(1))
   const saltPlusOne = new Uint8Array(salt.length + 4);
   saltPlusOne.set(salt);
   saltPlusOne[salt.length + 3] = 1;
@@ -340,7 +330,6 @@ function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65
     sha256Compress(innerState, firstBuf, off, w);
   }
 
-  // Outer for U1: 64 bytes opad + 32 bytes inner digest = 96 bytes = 768 bits (0x300)
   block64.fill(0);
   for (let i = 0; i < 8; i++) {
     block64[i * 4] = (innerState[i] >>> 24) & 0xff;
@@ -358,7 +347,6 @@ function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65
   const t = new Uint32Array(outerState);
 
   for (let iter = 1; iter < iterations; iter++) {
-    // Inner: 64 bytes ipad + 32 bytes u = 96 bytes = 768 bits
     for (let i = 0; i < 8; i++) {
       block64[i * 4] = (u[i] >>> 24) & 0xff;
       block64[i * 4 + 1] = (u[i] >>> 16) & 0xff;
@@ -368,7 +356,6 @@ function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65
     innerState.set(ipadState);
     sha256Compress(innerState, block64, 0, w);
 
-    // Outer: 64 bytes opad + 32 bytes innerState = 96 bytes = 768 bits
     for (let i = 0; i < 8; i++) {
       block64[i * 4] = (innerState[i] >>> 24) & 0xff;
       block64[i * 4 + 1] = (innerState[i] >>> 16) & 0xff;
@@ -391,79 +378,132 @@ function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65
     outBytes[i * 4 + 2] = (t[i] >>> 8) & 0xff;
     outBytes[i * 4 + 3] = t[i] & 0xff;
   }
-  return bytesToHex(outBytes);
+  return outBytes;
+}
+
+function pbkdf2HmacSha256Hex(password: string, salt: Uint8Array, iterations = 65536): string {
+  return bytesToHex(pbkdf2HmacSha256Bytes(password, salt, iterations));
 }
 
 /**
- * Valida si una contraseña ingresada coincide con el hash almacenado.
- * Soporta:
- * - sha256$<salt>$<hash> (generado por App Móvil)
- * - <saltHex>$<hashHex> (PBKDF2-HMAC-SHA256 65536 iteraciones generado por Escritorio JavaFX)
- * - Compatibilidad retroactiva con texto plano heredado.
+ * Hashea una contraseña usando PBKDF2-HMAC-SHA256 (65.536 iteraciones, sal criptográfica de 128 bits),
+ * 100% compatible con PasswordHasher.java (Desktop) y verify_kredia_password (Supabase).
+ * Formato resultante: <32-hex-salt>$<64-hex-hash>
+ * Idempotente: si ya es un hash válido, lo conserva intacto.
  */
-export function verifyPassword(plainPassword: string, storedHashOrPlain: string): boolean {
-  if (!plainPassword || !storedHashOrPlain) return false;
-  const trimmed = plainPassword.trim();
-  const stored = storedHashOrPlain.trim();
+export function hashPassword(plainPassword: string, customSalt?: string): string {
+  if (!plainPassword) return '';
+  if (isHashedPassword(plainPassword)) return plainPassword.trim();
+  const saltHex =
+    customSalt && /^[0-9a-fA-F]{32}$/.test(customSalt.trim())
+      ? customSalt.trim().toLowerCase()
+      : generateCryptoSalt(32);
+  const saltBytes = hexToBytes(saltHex)!;
+  const hashHex = pbkdf2HmacSha256Hex(plainPassword.trim(), saltBytes, 65536);
+  return `${saltHex}$${hashHex}`;
+}
 
-  // 1. Formato móvil: sha256$salt$hash
+/**
+ * Valida una contraseña contra un hash criptográfico almacenado en tiempo constante.
+ * Soporta:
+ * - <saltHex(32)>$<hashHex(64)> (PBKDF2-HMAC-SHA256 65.536 iteraciones — estándar unificado)
+ * - sha256$<salt>$<hash> (formato legado para retrocompatibilidad con cuentas anteriores)
+ * NUNCA acepta contraseñas almacenadas en texto plano.
+ */
+export function verifyPassword(plainPassword: string, storedHash: string): boolean {
+  if (!plainPassword || !storedHash) return false;
+  const trimmed = plainPassword.trim();
+  const stored = storedHash.trim();
+
+  // 1. Formato legado: sha256$salt$hash
   if (stored.startsWith('sha256$')) {
     const parts = stored.split('$');
-    if (parts.length === 3) {
-      const salt = parts[1];
-      const expectedHash = parts[2];
-      const computed = sha256(`${salt}:${trimmed}`);
-      return computed === expectedHash;
+    if (parts.length === 3 && parts[1].length > 0 && parts[2].length === 64) {
+      const computed = sha256Hex(`${parts[1]}:${trimmed}`);
+      return constantTimeHexEquals(computed, parts[2]);
     }
+    return false;
   }
 
-  // 2. Formato escritorio JavaFX (PasswordHasher.java): saltHex(32)$hashHex(64) con PBKDF2-HMAC-SHA256
+  // 2. Formato unificado PBKDF2-HMAC-SHA256: saltHex(32)$hashHex(64)
   if (stored.includes('$')) {
     const parts = stored.split('$');
     if (parts.length === 2 && parts[0].length === 32 && parts[1].length === 64) {
       const saltBytes = hexToBytes(parts[0]);
       if (saltBytes) {
         const computed = pbkdf2HmacSha256Hex(trimmed, saltBytes, 65536);
-        return computed.toLowerCase() === parts[1].toLowerCase();
+        return constantTimeHexEquals(computed, parts[1]);
       }
     }
   }
 
-  // 3. Compatibilidad con texto plano preexistente (migración suave)
-  return trimmed === stored;
+  // Sin retroceso a texto plano
+  return false;
+}
+
+function xorCtrStream(input: Uint8Array, encKey: Uint8Array, iv: Uint8Array): Uint8Array {
+  const out = new Uint8Array(input.length);
+  const blockInput = new Uint8Array(iv.length + 4);
+  blockInput.set(iv, 0);
+  let counter = 0;
+  for (let offset = 0; offset < input.length; offset += 32) {
+    blockInput[iv.length] = (counter >>> 24) & 0xff;
+    blockInput[iv.length + 1] = (counter >>> 16) & 0xff;
+    blockInput[iv.length + 2] = (counter >>> 8) & 0xff;
+    blockInput[iv.length + 3] = counter & 0xff;
+    const keystream = hmacSha256Bytes(encKey, blockInput);
+    const take = Math.min(32, input.length - offset);
+    for (let i = 0; i < take; i++) {
+      out[offset + i] = input[offset + i] ^ keystream[i];
+    }
+    counter++;
+  }
+  return out;
 }
 
 /**
- * Cifra un payload de texto (ej. backup JSON) usando una contraseña y verificación de integridad.
+ * Cifra un payload de texto (ej. backup JSON o secreto de bóveda) usando cifrado autenticado
+ * Encrypt-then-MAC (kredia_backup_enc_v2):
+ * - PBKDF2-HMAC-SHA256 (16.384 iteraciones) con salt CSPRNG de 128 bits
+ * - Separación de subclaves encKey / macKey vía HMAC-SHA256
+ * - Cifrado de flujo CTR-HMAC-SHA256 con IV CSPRNG de 128 bits
+ * - Etiqueta de integridad HMAC-SHA256 verificada en tiempo constante
  */
 export function encryptBackupData(plainJson: string, passwordKey: string): string {
   if (!plainJson || !passwordKey) throw new Error('Se requiere el contenido y la contraseña.');
-  const salt = generateSalt(12);
-  const keyHash = sha256(`${salt}:${passwordKey.trim()}`);
-  const checksum = sha256(plainJson).substring(0, 16);
+  const saltBytes = getSecureRandomBytes(16);
+  const ivBytes = getSecureRandomBytes(16);
+  const iterations = 16384;
 
-  // Cifrado de flujo con la clave generada
-  let cipherChars: string[] = [];
-  for (let i = 0; i < plainJson.length; i++) {
-    const charCode = plainJson.charCodeAt(i);
-    const keyChar = keyHash.charCodeAt(i % keyHash.length);
-    const encrypted = charCode ^ keyChar;
-    cipherChars.push(encrypted.toString(16).padStart(4, '0'));
-  }
+  const masterKey = pbkdf2HmacSha256Bytes(passwordKey.trim(), saltBytes, iterations);
+  const encKey = hmacSha256Bytes(masterKey, utf8Encode('kredia:backup:enc:v2'));
+  const macKey = hmacSha256Bytes(masterKey, utf8Encode('kredia:backup:mac:v2'));
 
-  const cipherHex = cipherChars.join('');
+  const plainBytes = utf8Encode(plainJson);
+  const cipherBytes = xorCtrStream(plainBytes, encKey, ivBytes);
+
+  const saltHex = bytesToHex(saltBytes);
+  const ivHex = bytesToHex(ivBytes);
+  const cipherHex = bytesToHex(cipherBytes);
+  const macHex = bytesToHex(
+    hmacSha256Bytes(macKey, utf8Encode(`kredia_backup_enc_v2|${iterations}|${saltHex}|${ivHex}|${cipherHex}`))
+  );
+
   return JSON.stringify({
-    format: 'kredia_backup_enc_v1',
-    salt,
-    checksum,
+    format: 'kredia_backup_enc_v2',
+    kdf: 'PBKDF2-HMAC-SHA256',
+    iterations,
+    salt: saltHex,
+    iv: ivHex,
+    mac: macHex,
     payload: cipherHex,
     exportedAt: new Date().toISOString(),
   });
 }
 
 /**
- * Descifra un payload de backup previamente cifrado.
- * Lanza excepción si la contraseña es incorrecta o el archivo fue alterado.
+ * Descifra un payload cifrado v2 (Encrypt-then-MAC) o v1 (legado retrocompatible).
+ * Lanza excepción ante clave incorrecta o cualquier alteración de 1 bit en el archivo.
  */
 export function decryptBackupData(encryptedJsonString: string, passwordKey: string): string {
   if (!encryptedJsonString || !passwordKey) throw new Error('Datos o clave faltante.');
@@ -474,32 +514,119 @@ export function decryptBackupData(encryptedJsonString: string, passwordKey: stri
     throw new Error('El archivo no tiene un formato válido de respaldo.');
   }
 
-  if (parsed.format !== 'kredia_backup_enc_v1' || !parsed.salt || !parsed.payload) {
-    // Si no está cifrado, devolver tal cual
-    return encryptedJsonString;
+  // Formato v2: Encrypt-then-MAC autenticado
+  if (parsed.format === 'kredia_backup_enc_v2') {
+    const saltBytes = hexToBytes(String(parsed.salt || ''));
+    const ivBytes = hexToBytes(String(parsed.iv || ''));
+    const cipherBytes = hexToBytes(String(parsed.payload || ''));
+    const expectedMac = String(parsed.mac || '');
+    const iterations = Number(parsed.iterations) || 16384;
+    if (!saltBytes || !ivBytes || !cipherBytes || expectedMac.length !== 64 || iterations < 1000) {
+      throw new Error('El archivo de respaldo cifrado está corrupto o incompleto.');
+    }
+
+    const masterKey = pbkdf2HmacSha256Bytes(passwordKey.trim(), saltBytes, iterations);
+    const encKey = hmacSha256Bytes(masterKey, utf8Encode('kredia:backup:enc:v2'));
+    const macKey = hmacSha256Bytes(masterKey, utf8Encode('kredia:backup:mac:v2'));
+
+    const computedMac = bytesToHex(
+      hmacSha256Bytes(
+        macKey,
+        utf8Encode(`kredia_backup_enc_v2|${iterations}|${parsed.salt}|${parsed.iv}|${parsed.payload}`)
+      )
+    );
+
+    if (!constantTimeHexEquals(computedMac, expectedMac)) {
+      throw new Error('Clave incorrecta o el archivo de copia de seguridad fue alterado.');
+    }
+
+    const plainBytes = xorCtrStream(cipherBytes, encKey, ivBytes);
+    return utf8Decode(plainBytes);
   }
 
-  const keyHash = sha256(`${parsed.salt}:${passwordKey.trim()}`);
-  const cipherHex = parsed.payload;
-  let decryptedChars: string[] = [];
+  // Retrocompatibilidad lectura v1 (solo lectura para respaldos históricos)
+  if (parsed.format === 'kredia_backup_enc_v1' && parsed.salt && parsed.payload) {
+    const keyHash = sha256Hex(`${parsed.salt}:${passwordKey.trim()}`);
+    const cipherHex = String(parsed.payload);
+    const decryptedChars: string[] = [];
 
-  for (let i = 0; i < cipherHex.length; i += 4) {
-    const hexSlice = cipherHex.substring(i, i + 4);
-    const code = parseInt(hexSlice, 16);
-    const keyChar = keyHash.charCodeAt((i / 4) % keyHash.length);
-    const originalChar = String.fromCharCode(code ^ keyChar);
-    decryptedChars.push(originalChar);
+    for (let i = 0; i < cipherHex.length; i += 4) {
+      const hexSlice = cipherHex.substring(i, i + 4);
+      const code = parseInt(hexSlice, 16);
+      const keyChar = keyHash.charCodeAt((i / 4) % keyHash.length);
+      decryptedChars.push(String.fromCharCode(code ^ keyChar));
+    }
+
+    const decryptedText = decryptedChars.join('');
+    const computedChecksum = sha256Hex(decryptedText).substring(0, 16);
+    if (!constantTimeHexEquals(computedChecksum, String(parsed.checksum || ''))) {
+      throw new Error('Clave incorrecta o el archivo de copia de seguridad está dañado.');
+    }
+    return decryptedText;
   }
 
-  const decryptedText = decryptedChars.join('');
-  const computedChecksum = sha256(decryptedText).substring(0, 16);
-
-  if (computedChecksum !== parsed.checksum) {
-    throw new Error('Clave incorrecta o el archivo de copia de seguridad está dañado.');
-  }
-
-  return decryptedText;
+  return encryptedJsonString;
 }
+
+// =========================================================================
+// PROTECCIÓN CONTRA FUERZA BRUTA EN INICIOS DE SESIÓN (MÓVIL / WEB)
+// =========================================================================
+interface LockoutEntry {
+  failedCount: number;
+  firstFailedMs: number;
+  lockedUntilMs: number | null;
+}
+
+const MAX_FAILED_ATTEMPTS = 5;
+const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+
+class LoginLockoutTracker {
+  private attempts = new Map<string, LockoutEntry>();
+
+  public check(username: string, nowMs: number = Date.now()): { locked: boolean; remainingMinutes: number } {
+    const key = (username || '').trim().toLowerCase();
+    if (!key) return { locked: false, remainingMinutes: 0 };
+    const entry = this.attempts.get(key);
+    if (!entry || !entry.lockedUntilMs || entry.lockedUntilMs <= nowMs) {
+      return { locked: false, remainingMinutes: 0 };
+    }
+    return {
+      locked: true,
+      remainingMinutes: Math.max(1, Math.ceil((entry.lockedUntilMs - nowMs) / 60000)),
+    };
+  }
+
+  public recordFailure(username: string, nowMs: number = Date.now()): { locked: boolean; failedCount: number; remainingMinutes: number } {
+    const key = (username || '').trim().toLowerCase();
+    if (!key) return { locked: false, failedCount: 0, remainingMinutes: 0 };
+    const prev = this.attempts.get(key);
+    let failedCount = 1;
+    let firstFailedMs = nowMs;
+    if (prev && prev.firstFailedMs + FAILURE_WINDOW_MS > nowMs) {
+      failedCount = prev.failedCount + 1;
+      firstFailedMs = prev.firstFailedMs;
+    }
+    const lockedUntilMs = failedCount >= MAX_FAILED_ATTEMPTS ? nowMs + LOCKOUT_DURATION_MS : null;
+    this.attempts.set(key, { failedCount, firstFailedMs, lockedUntilMs });
+    return {
+      locked: lockedUntilMs !== null,
+      failedCount,
+      remainingMinutes: lockedUntilMs ? Math.ceil(LOCKOUT_DURATION_MS / 60000) : 0,
+    };
+  }
+
+  public clear(username: string): void {
+    const key = (username || '').trim().toLowerCase();
+    if (key) this.attempts.delete(key);
+  }
+
+  public resetAll(): void {
+    this.attempts.clear();
+  }
+}
+
+export const mobileLoginLockout = new LoginLockoutTracker();
 
 /**
  * Enmascara un número de documento colombiano dejando visibles solo los últimos 4 dígitos.

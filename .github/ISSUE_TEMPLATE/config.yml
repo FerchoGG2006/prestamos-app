@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar Vulnerabilidad de Seguridad (Privado)
+    url: https://github.com/FerchoGG2006/prestamos-app/security/advisories/new
+    about: Usa este canal privado para vulnerabilidades de seguridad (ver SECURITY.md).

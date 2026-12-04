@@ -36,7 +36,8 @@ import {
 import { localStore, safeStorage } from '../../../infrastructure/storage/local-store';
 import { supabaseSyncService } from '../../../infrastructure/sync/supabase-client';
 import { cloudSyncEngine } from '../../../infrastructure/sync/cloud-sync';
-import { verifyPassword, FORBIDDEN_DEFAULT_PASSWORDS } from '../../../core/utils/security';
+import { verifyPassword, FORBIDDEN_DEFAULT_PASSWORDS, mobileLoginLockout } from '../../../core/utils/security';
+import { secureVault } from '../../../infrastructure/storage/secure-vault';
 import { COLORS, FONT_FAMILY } from '../../theme/colors';
 import {
   StagedView,
@@ -99,16 +100,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const { translateX: cardShakeX, triggerShake } = useShakeAnimation();
 
   useEffect(() => {
-    safeStorage.getItem('@prestamos_remembered_credentials').then((raw) => {
-      if (raw) {
-        try {
-          const creds = JSON.parse(raw);
+    (async () => {
+      try {
+        const fromVault = await secureVault.getSecret('remembered_credentials');
+        if (fromVault) {
+          const creds = JSON.parse(fromVault);
           if (creds.username) setUsername(creds.username);
           if (creds.password) setPassword(creds.password);
           setRememberPassword(true);
-        } catch {}
-      }
-    });
+          return;
+        }
+        // Migración automática de clave heredada en texto plano hacia la bóveda cifrada
+        const legacyRaw = await safeStorage.getItem('@prestamos_remembered_credentials');
+        if (legacyRaw) {
+          const creds = JSON.parse(legacyRaw);
+          if (creds.username) setUsername(creds.username);
+          if (creds.password) setPassword(creds.password);
+          setRememberPassword(true);
+          await secureVault.setSecret('remembered_credentials', legacyRaw);
+          await safeStorage.removeItem('@prestamos_remembered_credentials');
+        }
+      } catch {}
+    })();
   }, []);
 
   // Modal de Registro / Configuración de Oficina y Credenciales
@@ -256,6 +269,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
         }
       }
 
+      const lockCheck = mobileLoginLockout.check(cleanUser);
+      if (lockCheck.locked) {
+        setErrorMessage(
+          `Cuenta bloqueada temporalmente por múltiples intentos fallidos. Intenta en ${lockCheck.remainingMinutes} minuto(s).`
+        );
+        triggerShake();
+        return;
+      }
+
       const storedPassword = matchedUser?.password?.trim() || '';
       if (
         !matchedUser ||
@@ -267,18 +289,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
           await handleCloudCredentialLogin(cleanUser, cleanPass);
           return;
         }
-        setErrorMessage('Credenciales incorrectas. Verifica tu usuario y contraseña.');
+        const failState = mobileLoginLockout.recordFailure(cleanUser);
+        setErrorMessage(
+          failState.locked
+            ? `Demasiados intentos fallidos. Acceso bloqueado durante ${failState.remainingMinutes} minutos.`
+            : 'Credenciales incorrectas. Verifica tu usuario y contraseña.'
+        );
         triggerShake();
         return;
       }
 
+      mobileLoginLockout.clear(cleanUser);
+
       if (rememberPassword) {
-        safeStorage.setItem(
-          '@prestamos_remembered_credentials',
+        await secureVault.setSecret(
+          'remembered_credentials',
           JSON.stringify({ username: cleanUser, password: cleanPass })
         );
+        await safeStorage.removeItem('@prestamos_remembered_credentials');
       } else {
-        safeStorage.removeItem('@prestamos_remembered_credentials');
+        await secureVault.removeSecret('remembered_credentials');
+        await safeStorage.removeItem('@prestamos_remembered_credentials');
       }
 
       // Si este dispositivo no tiene token de sesión RLS o le falta officeId, autenticar en segundo plano conservando datos locales

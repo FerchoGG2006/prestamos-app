@@ -292,6 +292,88 @@ public class DesktopCloudSyncService {
                 .orElseGet(() -> AuthResult.failure("Usuario o contraseña incorrectos."));
     }
 
+    /**
+     * Permite al Distribuidor Maestro (equipo con Clave Comercial configurada) ingresar con 1 clic
+     * a cualquier oficina activa (ej. Inversiones El Moy, Inversiones FBV, etc.) respaldando y
+     * sincronizando primero la oficina actual para garantizar cero pérdida de datos y aislamiento estricto.
+     */
+    public AuthResult enterOfficeAsMaster(RemoteOffice targetOffice) {
+        if (targetOffice == null || targetOffice.id() == null || targetOffice.id().isBlank()) {
+            return AuthResult.failure("Selecciona una oficina válida para ingresar.");
+        }
+        if (!licensingService.isDistributorDeviceConfigured()) {
+            return AuthResult.failure("Este equipo no tiene habilitado el acceso de Distribuidor Maestro.");
+        }
+
+        String url = licensingService.getSupabaseUrl();
+        String key = licensingService.getSupabaseKey();
+        if (url.isBlank() || key.isBlank()) {
+            return AuthResult.failure("Configura primero la conexión a la nube.");
+        }
+
+        String currentLocalOfficeId = licensingService.getLinkedOfficeId().orElse("");
+        boolean switchingFromExistingOffice = !currentLocalOfficeId.isBlank() && !targetOffice.id().equals(currentLocalOfficeId);
+        boolean switchingOffice = !targetOffice.id().equals(currentLocalOfficeId);
+
+        // 1. Antes de rotar el token hacia la oficina destino, sincronizar y respaldar cualquier cambio pendiente de la oficina actual
+        if (switchingFromExistingOffice) {
+            try {
+                syncSilentlyInBackground();
+            } catch (Exception preSyncEx) {
+                LOG.warn("Sincronización previa al cambio de oficina omitida: {}", preSyncEx.getMessage());
+            }
+            if (customerRepository.count() > 0 && backupService != null) {
+                try {
+                    backupService.createBackup("SWITCH_OFFICE_" + targetOffice.id());
+                } catch (Exception ignored) {}
+            }
+        }
+
+        OfficeLicensingService.MasterAccessSession masterSession;
+        try {
+            masterSession = licensingService.authenticateMasterAccessForOffice(targetOffice);
+        } catch (Exception ex) {
+            LOG.warn("Error abriendo sesión maestra para oficina {}: {}", targetOffice.id(), ex.getMessage());
+            return AuthResult.failure(ex.getMessage() != null && !ex.getMessage().isBlank()
+                    ? ex.getMessage()
+                    : "No se pudo abrir la oficina seleccionada.");
+        }
+
+        SupabaseRegistryClient.CloudAuthResponse authResp = masterSession.authResponse();
+        RemoteOffice office = authResp.office();
+        JsonNode matchedUser = authResp.userNode();
+        licensingService.saveCloudSessionToken(authResp.sessionToken());
+
+        try {
+            hydrateOfficeFromCloud(url, key, office, switchingOffice, matchedUser, masterSession.ephemeralPassword());
+            lastSyncedDigest.set(computeLocalChangeDigest());
+            lastKnownSyncVersion = 0L;
+            registryClient.fetchOfficeSyncVersion(url, key)
+                    .ifPresent(v -> lastKnownSyncVersion = Math.max(lastKnownSyncVersion, v));
+            lastSyncStatus.set(new SyncStatus(true, LocalDateTime.now(), "Sincronizado con " + office.companyName(), false));
+        } catch (Exception hydrateEx) {
+            LOG.error("Error hidratando oficina '{}' en acceso maestro: {}", office.id(), hydrateEx.getMessage(), hydrateEx);
+            lastSyncStatus.set(new SyncStatus(false, null, "Error de hidratación: " + hydrateEx.getMessage(), true));
+            if (switchingFromExistingOffice) {
+                return AuthResult.failure(
+                        "No se pudo completar el cambio seguro a la oficina " + office.companyName()
+                                + ". Verifica tu conexión e intenta de nuevo (tus datos previos siguen protegidos)."
+                );
+            }
+            persistAuthenticatedUserLocally(office, matchedUser, matchedUser.path("username").asText("soporte"), masterSession.ephemeralPassword());
+        }
+
+        String userId = matchedUser.path("id").asText(OfficeLicensingService.MASTER_SUPPORT_USER_PREFIX + office.id());
+        String uname = matchedUser.path("username").asText("soporte." + office.id().toLowerCase());
+        String displayName = "Maestro • " + office.companyName();
+        UserSession session = new UserSession(userId, uname, displayName, "ADMIN");
+        UserSessionContext.setSession(session);
+        UserSessionContext.setSelectedRouteId("ALL");
+        recordLoginAudit(userId, "ADMIN");
+
+        return AuthResult.success(session);
+    }
+
     public long getLastKnownSyncVersion() {
         return lastKnownSyncVersion;
     }
@@ -846,7 +928,6 @@ public class DesktopCloudSyncService {
         Map<String, String> remotePayIdByIdem = new HashMap<>();
         Set<String> remotePaymentIds = new HashSet<>();
         Set<String> remoteReversedPaymentIds = new HashSet<>();
-        Set<String> loansWithRemoteReversal = new HashSet<>();
         for (JsonNode p : remotePayments) {
             String pid = p.path("id").asText("");
             String idem = p.path("idempotency_key").asText("");
@@ -856,8 +937,6 @@ public class DesktopCloudSyncService {
             }
             if ("REVERSED".equalsIgnoreCase(p.path("status").asText(""))) {
                 if (!pid.isBlank()) remoteReversedPaymentIds.add(pid);
-                String lid = p.path("loan_id").asText("");
-                if (!lid.isBlank()) loansWithRemoteReversal.add(lid);
             }
         }
         Set<String> remoteRenewalIds = new HashSet<>();
@@ -1094,7 +1173,21 @@ public class DesktopCloudSyncService {
             }
             loanRepository.flush();
 
-            // 5. Cuotas (fusión monotónica segura salvo cuando hubo reverso remoto en el préstamo)
+            // 5. Cuotas (fusión monotónica segura salvo cuando se propaga un reverso NUEVO desde la nube)
+            Set<String> newlyReversedLoanIds = new HashSet<>();
+            for (JsonNode p : remotePayments) {
+                if (!"REVERSED".equalsIgnoreCase(p.path("status").asText(""))) continue;
+                String pid = p.path("id").asText("");
+                String plid = p.path("loan_id").asText("");
+                if (pid.isBlank() || plid.isBlank()) continue;
+                String idemKey = p.path("idempotency_key").asText("").isBlank() ? pid : p.path("idempotency_key").asText();
+                Optional<PaymentEntity> localPay = paymentRepository.findById(pid)
+                        .or(() -> paymentRepository.findByIdempotencyKey(idemKey));
+                if (localPay.isPresent() && !"ANULADO".equalsIgnoreCase(localPay.get().getStatus())) {
+                    newlyReversedLoanIds.add(plid);
+                }
+            }
+
             Set<String> validInstIds = new HashSet<>();
             for (JsonNode i : remoteInstallments) {
                 String iid = i.path("id").asText();
@@ -1134,7 +1227,7 @@ public class DesktopCloudSyncService {
                     boolean localCancelled = "ANULADA".equalsIgnoreCase(inst.getStatus());
                     if (!localCancelled) {
                         BigDecimal localPaid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
-                        if (loansWithRemoteReversal.contains(lid) || remotePaid.compareTo(localPaid) >= 0) {
+                        if (newlyReversedLoanIds.contains(lid) || remotePaid.compareTo(localPaid) >= 0) {
                             inst.setAmount(remoteAmt);
                             inst.setPaidAmount(remotePaid);
                             inst.setStatus(remoteInstStatus);
@@ -1202,6 +1295,11 @@ public class DesktopCloudSyncService {
             }
             paymentRepository.flush();
             allocationRepository.flush();
+
+            // 6b. Invariante canónica de amortización:
+            // Garantizar que ningún crédito activo/en mora tenga SUM(cuotas.paid_amount) < SUM(pagos APLICADO/REGISTRADO).
+            // Evita que un dispositivo con caché atrasada borre amortización previa y rompa paridad entre Base y Cartera.
+            reconcileInstallmentsWithCompletedPayments(validLoanIds, renewedPreviousLoanIds);
 
             // 7. Renovaciones
             for (JsonNode r : remoteRenewals) {
@@ -1517,6 +1615,7 @@ public class DesktopCloudSyncService {
         for (AppUserEntity u : userRepository.findAll()) {
             String uname = u.getUsername() == null ? "" : u.getUsername().trim().toLowerCase();
             if (uname.isBlank() || uname.contains("_legacy_") || uname.contains("_old_")) continue;
+            if (u.getId() != null && u.getId().startsWith(OfficeLicensingService.MASTER_SUPPORT_USER_PREFIX)) continue;
             String role = authService != null ? authService.resolveRole(u) : deriveUserRoleForCloud(u);
             ObjectNode n = registryClient.createObjectNode();
             n.put("id", u.getId());
@@ -2500,6 +2599,7 @@ public class DesktopCloudSyncService {
         jdbcTemplate.execute("DELETE FROM weekly_settlement");
         jdbcTemplate.execute("DELETE FROM collection_session");
         jdbcTemplate.execute("DELETE FROM payment_promise");
+        try { jdbcTemplate.execute("DELETE FROM non_payment_visit"); } catch (Exception ignored) {}
         jdbcTemplate.execute("DELETE FROM delinquency_record");
         jdbcTemplate.execute("DELETE FROM installment");
         jdbcTemplate.execute("DELETE FROM loan");
@@ -2517,6 +2617,91 @@ public class DesktopCloudSyncService {
                         + "'route_allow_partial_payments','sync.settings_local_dirty','sync.customer_order_dirty') "
                         + "OR setting_key LIKE 'opening_base::%' OR setting_key LIKE 'opening_base_meta::%'"
         );
+    }
+
+    /**
+     * Reconcilia determinísticamente en orden FIFO (installment_number ASC) cualquier crédito
+     * no anulado ni renovado cuyas cuotas hayan retrocedido por debajo de la suma de sus pagos
+     * completados (APLICADO / REGISTRADO). Nunca reduce cuotas migradas con abonos previos.
+     */
+    private void reconcileInstallmentsWithCompletedPayments(Set<String> candidateLoanIds, Set<String> renewedPreviousLoanIds) {
+        if (candidateLoanIds == null || candidateLoanIds.isEmpty()) {
+            return;
+        }
+        Map<String, BigDecimal> completedPaymentsByLoan = new HashMap<>();
+        for (PaymentEntity p : paymentRepository.findAll()) {
+            String lid = p.getLoanId();
+            if (lid == null || !candidateLoanIds.contains(lid)) continue;
+            String st = p.getStatus() == null ? "" : p.getStatus().trim().toUpperCase();
+            if ("APLICADO".equals(st) || "REGISTRADO".equals(st) || "COMPLETED".equals(st)) {
+                BigDecimal amt = p.getAmount() != null ? p.getAmount() : BigDecimal.ZERO;
+                if (amt.signum() > 0) {
+                    completedPaymentsByLoan.merge(lid, amt, BigDecimal::add);
+                }
+            }
+        }
+        if (completedPaymentsByLoan.isEmpty()) {
+            return;
+        }
+        boolean anyRepaired = false;
+        for (Map.Entry<String, BigDecimal> entry : completedPaymentsByLoan.entrySet()) {
+            String lid = entry.getKey();
+            if (renewedPreviousLoanIds != null && renewedPreviousLoanIds.contains(lid)) continue;
+            Optional<LoanEntity> optLoan = loanRepository.findById(lid);
+            if (optLoan.isEmpty()) continue;
+            LoanEntity loan = optLoan.get();
+            String loanStatus = loan.getStatus() == null ? "" : loan.getStatus().trim().toUpperCase();
+            if ("ANULADO".equals(loanStatus) || "CANCELLED".equals(loanStatus)
+                    || "RENOVADO".equals(loanStatus) || "RENEWED".equals(loanStatus)) {
+                continue;
+            }
+
+            List<InstallmentEntity> insts = installmentRepository.findByLoanIdOrderByInstallmentNumberAsc(lid);
+            if (insts.isEmpty()) continue;
+
+            BigDecimal paidSum = BigDecimal.ZERO;
+            for (InstallmentEntity inst : insts) {
+                if (inst.getPaidAmount() != null) {
+                    paidSum = paidSum.add(inst.getPaidAmount());
+                }
+            }
+            BigDecimal deficit = entry.getValue().subtract(paidSum);
+            if (deficit.compareTo(new BigDecimal("0.01")) <= 0) {
+                continue;
+            }
+
+            BigDecimal appliedTotal = BigDecimal.ZERO;
+            for (InstallmentEntity inst : insts) {
+                if (deficit.signum() <= 0) break;
+                BigDecimal amt = inst.getAmount() != null ? inst.getAmount() : BigDecimal.ZERO;
+                BigDecimal paid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
+                BigDecimal pending = amt.subtract(paid);
+                if (pending.signum() <= 0) continue;
+
+                BigDecimal apply = deficit.min(pending);
+                BigDecimal newPaid = paid.add(apply);
+                BigDecimal newPending = amt.subtract(newPaid);
+                inst.setPaidAmount(newPaid);
+                inst.setStatus(newPending.signum() <= 0 ? "PAGADA" : "PARCIAL");
+                installmentRepository.save(inst);
+                deficit = deficit.subtract(apply);
+                appliedTotal = appliedTotal.add(apply);
+            }
+
+            if (appliedTotal.signum() > 0) {
+                anyRepaired = true;
+                boolean allPaid = insts.stream().allMatch(i -> i.getPendingAmount().signum() <= 0);
+                if (allPaid && !"PAGADO".equals(loanStatus)) {
+                    loan.setStatus("PAGADO");
+                    loanRepository.save(loan);
+                }
+                LOG.warn("Reconciliadas cuotas desfasadas en crédito {} (+{} aplicado desde pagos completados)", lid, appliedTotal);
+            }
+        }
+        if (anyRepaired) {
+            installmentRepository.flush();
+            loanRepository.flush();
+        }
     }
 
     private static boolean isTerminalLoanStatus(String status) {

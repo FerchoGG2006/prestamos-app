@@ -1903,6 +1903,156 @@ class SupabaseSyncService {
       return false;
     }
   }
+
+  /**
+   * Sincroniza promesas de pago y visitas de no pago en sus tablas relacionales dedicadas
+   * (sin el límite heredado de 500 registros en offices.settings).
+   */
+  public async syncFollowUpTables(
+    officeId: string,
+    promises: PaymentPromise[],
+    visits: NonPaymentVisit[]
+  ): Promise<boolean> {
+    if (!this.client || !this.sessionToken || !officeId) return false;
+    try {
+      const chunkSize = 200;
+      if (promises && promises.length > 0) {
+        const rows = promises.map((p) => ({
+          id: p.id,
+          office_id: officeId,
+          customer_id: p.customerId,
+          loan_id: p.loanId || null,
+          collector_id: p.collectorId || null,
+          promised_amount: Math.max(0, Number(p.promisedAmount) || 0),
+          promised_date: p.promisedDate,
+          status: p.status || 'PENDIENTE',
+          notes: p.notes || '',
+          local_created_at: p.createdAt || null,
+          updated_at: p.updatedAt || new Date().toISOString(),
+        }));
+        for (let i = 0; i < rows.length; i += chunkSize) {
+          const { error } = await this.client.from('payment_promises').upsert(rows.slice(i, i + chunkSize));
+          if (error) return false;
+        }
+      }
+      if (visits && visits.length > 0) {
+        const rows = visits.map((v) => ({
+          id: v.id,
+          office_id: officeId,
+          customer_id: v.customerId,
+          loan_id: v.loanId,
+          reason: v.reason || 'OTRO',
+          reason_label: v.reasonLabel || 'No pagó',
+          notes: v.notes || '',
+          visit_date: v.date,
+          local_created_at: v.createdAt || null,
+          updated_at: new Date().toISOString(),
+        }));
+        for (let i = 0; i < rows.length; i += chunkSize) {
+          const { error } = await this.client.from('non_payment_visits').upsert(rows.slice(i, i + chunkSize));
+          if (error) return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Descarga incremental de cambios desde `sinceTs` (Delta Sync RPC) evitando descargar toda la cartera.
+   */
+  public async pullOfficeDelta(sinceTs?: string | null): Promise<{
+    ok: boolean;
+    syncVersion?: number;
+    serverTime?: string;
+    delta?: Record<string, any>;
+  }> {
+    if (!this.client || !this.sessionToken) return { ok: false };
+    try {
+      const { data, error } = await this.client.rpc('pull_office_delta', {
+        p_since_ts: sinceTs || null,
+      });
+      if (error || !data?.ok) return { ok: false };
+      return {
+        ok: true,
+        syncVersion: Number(data.sync_version) || 0,
+        serverTime: String(data.server_time || new Date().toISOString()),
+        delta: data,
+      };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  /** Lista las sesiones activas de la oficina (ADMIN) o del propio usuario. */
+  public async listActiveSessions(): Promise<{ ok: boolean; sessions: any[] }> {
+    if (!this.client || !this.sessionToken) return { ok: false, sessions: [] };
+    try {
+      const { data, error } = await this.client.rpc('list_kredia_sessions');
+      if (error || !data?.ok) return { ok: false, sessions: [] };
+      return { ok: true, sessions: Array.isArray(data.sessions) ? data.sessions : [] };
+    } catch {
+      return { ok: false, sessions: [] };
+    }
+  }
+
+  /** Revoca una sesión remota específica por prefijo o todas las sesiones de un usuario. */
+  public async revokeSession(sessionPrefix: string): Promise<boolean> {
+    if (!this.client || !this.sessionToken || !sessionPrefix) return false;
+    try {
+      const { data, error } = await this.client.rpc('revoke_kredia_session', { p_session_prefix: sessionPrefix });
+      return !error && Boolean(data?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  public async revokeUserSessions(userId: string): Promise<boolean> {
+    if (!this.client || !this.sessionToken || !userId) return false;
+    try {
+      const { data, error } = await this.client.rpc('revoke_user_sessions', { p_user_id: userId });
+      return !error && Boolean(data?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Envía un lote de telemetría operativa (sin PII) a public.operational_telemetry. */
+  public async pushOperationalTelemetry(
+    officeId: string,
+    events: Array<{
+      id: string;
+      platform: 'DESKTOP' | 'MOBILE' | 'WEB';
+      appVersion: string;
+      category: 'ERROR' | 'SYNC' | 'PERF' | 'SECURITY' | 'LEDGER';
+      eventCode: string;
+      severity: 'INFO' | 'WARN' | 'ERROR' | 'CRITICAL';
+      durationMs?: number | null;
+      metadata: Record<string, any>;
+      occurredAt: string;
+    }>
+  ): Promise<boolean> {
+    if (!this.client || !this.sessionToken || !officeId || !events || events.length === 0) return false;
+    try {
+      const rows = events.map((e) => ({
+        id: e.id,
+        office_id: officeId,
+        platform: e.platform,
+        app_version: e.appVersion,
+        category: e.category,
+        event_code: e.eventCode,
+        severity: e.severity,
+        duration_ms: e.durationMs ?? null,
+        metadata: e.metadata || {},
+        occurred_at: e.occurredAt,
+      }));
+      const { error } = await this.client.from('operational_telemetry').upsert(rows);
+      return !error;
+    } catch {
+      return false;
+    }
+  }
 }
 
 export const supabaseSync = new SupabaseSyncService();

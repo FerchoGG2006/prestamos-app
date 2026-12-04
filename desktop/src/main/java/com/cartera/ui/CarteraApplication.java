@@ -86,7 +86,10 @@ public final class CarteraApplication extends Application {
     private LoginView loginView;
     private Label lblUserName;
     private Label lblUserRole;
+    private Label lblActiveOffice;
     private final ComboBox<GlobalRouteOption> cmbGlobalRoute = new ComboBox<>();
+    private com.cartera.infrastructure.licensing.OfficeLicensingService officeLicensingService;
+    private Button btnMasterOffices;
 
     private DashboardView dashboardView;
     private TodayCollectionsView todayCollectionsView;
@@ -300,12 +303,29 @@ public final class CarteraApplication extends Application {
 
         reportsView = new ReportsView(loanRepository, installmentRepository, paymentRepository, customerRepository, auditLogRepository, excelReportExporter, stage);
         reportsView.setAppUserRepository(userRepository);
+        reportsView.setFintechServices(
+                context.getBean(com.cartera.analytics.application.PortfolioAnalyticsService.class),
+                context.getBean(com.cartera.analytics.application.FraudDetectionService.class),
+                context.getBean(com.cartera.ledger.application.ImmutableLedgerService.class),
+                context.getBean(com.cartera.ledger.application.DoubleEntryAccountingService.class),
+                context.getBean(com.cartera.infrastructure.telemetry.DesktopTelemetryService.class)
+        );
+        reportsView.setCyberResilienceServices(
+                context.getBean(com.cartera.analytics.application.SecurityKriService.class),
+                context.getBean(com.cartera.infrastructure.security.ForensicEvidenceService.class)
+        );
         configurationView = new ConfigurationView(settingRepository, userRepository, auditLogRepository, routeRepository, databaseBackupService, stage);
         configurationView.setAuthService(authService);
         configurationView.setUpdateChecker(desktopUpdateChecker);
         configurationView.setOtaService(desktopOtaService, this::performOtaRestart);
         configurationView.setRecoveryService(context.getBean(com.cartera.infrastructure.backup.OfficeRecoveryService.class));
+        configurationView.setIncidentContainmentService(context.getBean(com.cartera.infrastructure.security.IncidentContainmentService.class));
+        configurationView.setOnInactivityPolicyChanged(this::reloadInactivityTimeoutMinutes);
+        this.settingRepositoryRef = settingRepository;
+        this.auditLogRepositoryRef = auditLogRepository;
+        reloadInactivityTimeoutMinutes();
         var licensingService = context.getBean(com.cartera.infrastructure.licensing.OfficeLicensingService.class);
+        this.officeLicensingService = licensingService;
         configurationView.setOfficeLicensingService(licensingService);
         configurationView.setOnRoutesChanged(() -> {
             reloadGlobalRoutes();
@@ -321,9 +341,10 @@ public final class CarteraApplication extends Application {
         root.setCenter(mainContainer);
 
         loginView = new LoginView(authService, this::onLoginSuccess);
-        loginView.setOfficeLicensingService(licensingService);
         desktopCloudSyncService = context.getBean(com.cartera.sync.application.DesktopCloudSyncService.class);
         loginView.setCloudSyncService(desktopCloudSyncService);
+        loginView.setOfficeLicensingService(licensingService);
+        configurationView.setVendorOfficeSwitcher(desktopCloudSyncService, this::switchActiveOfficeSession);
 
         appRoot = new StackPane();
         appRoot.setStyle("-fx-background-color: #F6F4EE;");
@@ -335,6 +356,8 @@ public final class CarteraApplication extends Application {
 
         var scene = new Scene(appRoot, initialWidth, initialHeight);
         scene.getStylesheets().add(getClass().getResource("/ui/theme.css").toExternalForm());
+        scene.addEventFilter(javafx.scene.input.MouseEvent.ANY, e -> lastUserActivity.set(java.time.Instant.now()));
+        scene.addEventFilter(javafx.scene.input.KeyEvent.ANY, e -> lastUserActivity.set(java.time.Instant.now()));
 
         stage.setTitle("Sistema de Cartera y Cobros " + AppVersion.shortTag());
         try {
@@ -355,6 +378,12 @@ public final class CarteraApplication extends Application {
     private VBox navContainer;
     private com.cartera.sync.application.DesktopCloudSyncService desktopCloudSyncService;
     private java.util.concurrent.ScheduledExecutorService silentSyncExecutor;
+    private java.util.concurrent.ScheduledExecutorService inactivityExecutor;
+    private final java.util.concurrent.atomic.AtomicReference<java.time.Instant> lastUserActivity =
+            new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.now());
+    private volatile int inactivityTimeoutMinutes = com.cartera.infrastructure.security.InactivityPolicy.DEFAULT_TIMEOUT_MINUTES;
+    private SystemSettingRepository settingRepositoryRef;
+    private AuditLogRepository auditLogRepositoryRef;
     private Button btnSyncNow;
     private Button btnNotifications;
     private Button btnUpdateAvailable;
@@ -436,6 +465,73 @@ public final class CarteraApplication extends Application {
         }
     }
 
+    private void reloadInactivityTimeoutMinutes() {
+        if (settingRepositoryRef == null) return;
+        try {
+            inactivityTimeoutMinutes = settingRepositoryRef
+                    .findById(com.cartera.infrastructure.security.InactivityPolicy.KEY_INACTIVITY_TIMEOUT_MINUTES)
+                    .map(s -> com.cartera.infrastructure.security.InactivityPolicy.parseOrDefault(s.getSettingValue()))
+                    .orElse(com.cartera.infrastructure.security.InactivityPolicy.DEFAULT_TIMEOUT_MINUTES);
+        } catch (Exception ignored) {
+            inactivityTimeoutMinutes = com.cartera.infrastructure.security.InactivityPolicy.DEFAULT_TIMEOUT_MINUTES;
+        }
+    }
+
+    private void startInactivityMonitor() {
+        stopInactivityMonitor();
+        lastUserActivity.set(java.time.Instant.now());
+        reloadInactivityTimeoutMinutes();
+        inactivityExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "kredia-inactivity-guard");
+            t.setDaemon(true);
+            return t;
+        });
+        inactivityExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                if (UserSessionContext.getSession().isEmpty()) return;
+                int timeout = inactivityTimeoutMinutes;
+                if (com.cartera.infrastructure.security.InactivityPolicy.isTimedOut(
+                        lastUserActivity.get(), java.time.Instant.now(), timeout)) {
+                    Platform.runLater(() -> triggerInactivityAutoLogout(timeout));
+                }
+            } catch (Exception ignored) {}
+        }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void stopInactivityMonitor() {
+        if (inactivityExecutor != null) {
+            inactivityExecutor.shutdownNow();
+            inactivityExecutor = null;
+        }
+    }
+
+    private void triggerInactivityAutoLogout(int timeoutMinutes) {
+        var sessionOpt = UserSessionContext.getSession();
+        if (sessionOpt.isEmpty()) return;
+        var session = sessionOpt.get();
+        if (auditLogRepositoryRef != null) {
+            try {
+                auditLogRepositoryRef.save(new com.cartera.infrastructure.persistence.entity.AuditLogEntity(
+                        java.util.UUID.randomUUID().toString(),
+                        session.userId(),
+                        "APP_USER",
+                        session.userId(),
+                        "AUTO_LOGOUT_INACTIVIDAD",
+                        "ACTIVA",
+                        "CERRADA_INACTIVIDAD",
+                        "Cierre automático tras " + timeoutMinutes + " minutos de inactividad en escritorio",
+                        java.time.LocalDateTime.now().toString()
+                ));
+            } catch (Exception ignored) {}
+        }
+        onLogout();
+        MotionUtil.showToast(
+                appRoot,
+                "Sesión cerrada automáticamente tras " + timeoutMinutes + " minutos de inactividad.",
+                MotionUtil.ToastType.INFO
+        );
+    }
+
     private void onLoginSuccess(UserSession session) {
         if (lblUserName != null) {
             lblUserName.setText(session.fullName());
@@ -446,6 +542,7 @@ public final class CarteraApplication extends Application {
                     : (session.isSupervisor() ? "Supervisor • Control Operativo" : "Cobrador • Ruta Activa");
             lblUserRole.setText(roleText);
         }
+        refreshActiveOfficeChrome();
 
         reloadGlobalRoutes();
         buildSidebarMenu(session);
@@ -457,11 +554,58 @@ public final class CarteraApplication extends Application {
         }
         appRoot.getChildren().setAll(root);
         MotionUtil.transitionView(root);
-        MotionUtil.showToast(appRoot, "Bienvenido, " + session.fullName(), MotionUtil.ToastType.SUCCESS);
+        String officeLabel = authService != null ? authService.getCompanyName() : "";
+        String welcomeText = (officeLabel != null && !officeLabel.isBlank() && !"SISTEMA CARTERA".equalsIgnoreCase(officeLabel))
+                ? ("Oficina activa: " + officeLabel + " (" + session.fullName() + ")")
+                : ("Bienvenido, " + session.fullName());
+        MotionUtil.showToast(appRoot, welcomeText, MotionUtil.ToastType.SUCCESS);
         updateCloudSyncBadge();
         refreshNotificationsBadge();
         startSilentBackgroundSync();
+        startInactivityMonitor();
         checkForDesktopUpdateAsync();
+    }
+
+    private void switchActiveOfficeSession(UserSession newSession) {
+        if (newSession == null) return;
+        stopSilentBackgroundSync();
+        if (todayCollectionsView != null) safeRun(todayCollectionsView::clearFilters);
+        if (customersView != null) safeRun(customersView::clearFilters);
+        if (loansView != null) safeRun(loansView::clearFilters);
+        if (creditHistoryView != null) safeRun(creditHistoryView::clearSearch);
+        UserSessionContext.setSelectedRouteId("ALL");
+        onLoginSuccess(newSession);
+    }
+
+    private void openMasterVendorPanel() {
+        if (officeLicensingService == null) return;
+        new com.cartera.ui.views.VendorLicensingDialog(
+                primaryStage,
+                officeLicensingService,
+                desktopCloudSyncService,
+                this::switchActiveOfficeSession
+        ).show();
+        refreshActiveOfficeChrome();
+    }
+
+    private void refreshActiveOfficeChrome() {
+        String comp = authService != null ? authService.getCompanyName() : "";
+        boolean hasOffice = comp != null && !comp.isBlank() && !"SISTEMA CARTERA".equalsIgnoreCase(comp.trim());
+        if (lblActiveOffice != null) {
+            lblActiveOffice.setText(hasOffice ? ("Oficina: " + comp.trim()) : "Oficina sin configurar");
+            lblActiveOffice.setVisible(hasOffice);
+            lblActiveOffice.setManaged(hasOffice);
+        }
+        if (primaryStage != null) {
+            primaryStage.setTitle(hasOffice
+                    ? ("Kredia — " + comp.trim() + " (" + AppVersion.shortTag() + ")")
+                    : ("Sistema de Cartera y Cobros " + AppVersion.shortTag()));
+        }
+        if (btnMasterOffices != null) {
+            boolean isDistributor = officeLicensingService != null && officeLicensingService.isDistributorDeviceConfigured();
+            btnMasterOffices.setVisible(isDistributor);
+            btnMasterOffices.setManaged(isDistributor);
+        }
     }
 
     private void openCustomer360(String customerId) {
@@ -586,6 +730,7 @@ public final class CarteraApplication extends Application {
     }
 
     private void onLogout() {
+        stopInactivityMonitor();
         stopSilentBackgroundSync();
         if (lanSyncServerService != null) {
             try { lanSyncServerService.revokePairings(); } catch (Exception ignored) {}
@@ -625,11 +770,16 @@ public final class CarteraApplication extends Application {
         // Tarjeta de Identificación de Rol Dinámica
         var userCard = new VBox(3);
         userCard.getStyleClass().add("sidebar-user-card");
+        lblActiveOffice = new Label("Oficina");
+        lblActiveOffice.setWrapText(true);
+        lblActiveOffice.setStyle("-fx-background-color: #e6f7f5; -fx-text-fill: #0f766e; -fx-border-color: #99f6e4; -fx-border-radius: 8; -fx-background-radius: 8; -fx-padding: 2 7; -fx-font-size: 10.5px; -fx-font-weight: bold;");
+        lblActiveOffice.setVisible(false);
+        lblActiveOffice.setManaged(false);
         lblUserName = new Label("Usuario");
         lblUserName.setStyle("-fx-text-fill: #0f172a; -fx-font-size: 12px; -fx-font-weight: bold;");
         lblUserRole = new Label("Sesión Activa");
         lblUserRole.setStyle("-fx-text-fill: #059669; -fx-font-size: 10px; -fx-font-weight: bold;");
-        userCard.getChildren().addAll(lblUserName, lblUserRole);
+        userCard.getChildren().addAll(lblActiveOffice, lblUserName, lblUserRole);
 
         box.getChildren().addAll(brandBox, userCard);
 
@@ -764,7 +914,17 @@ public final class CarteraApplication extends Application {
         com.cartera.ui.util.UiLabels.keepFullText(btnSyncNow);
         MotionUtil.installTactileButton(btnSyncNow);
 
-        bar.getChildren().addAll(topTitle, spacer, routeSelectorBox, btnUpdateAvailable, btnNotifications, btnSyncNow);
+        btnMasterOffices = new Button("Panel Maestro");
+        btnMasterOffices.setStyle("-fx-background-color: #0f172a; -fx-text-fill: #f8fafc; -fx-border-color: #334155; -fx-border-radius: 16; -fx-background-radius: 16; -fx-padding: 5 12; -fx-font-size: 11px; -fx-font-weight: bold; -fx-cursor: hand;");
+        btnMasterOffices.setTooltip(new javafx.scene.control.Tooltip("Abrir Panel Maestro para crear oficinas/usuarios o entrar a cualquier oficina"));
+        btnMasterOffices.setOnAction(e -> openMasterVendorPanel());
+        boolean isDistributor = officeLicensingService != null && officeLicensingService.isDistributorDeviceConfigured();
+        btnMasterOffices.setVisible(isDistributor);
+        btnMasterOffices.setManaged(isDistributor);
+        com.cartera.ui.util.UiLabels.keepFullText(btnMasterOffices);
+        MotionUtil.installTactileButton(btnMasterOffices);
+
+        bar.getChildren().addAll(topTitle, spacer, routeSelectorBox, btnMasterOffices, btnUpdateAvailable, btnNotifications, btnSyncNow);
         return bar;
     }
 
@@ -1001,6 +1161,7 @@ public final class CarteraApplication extends Application {
 
     @Override
     public void stop() {
+        stopInactivityMonitor();
         stopSilentBackgroundSync();
         if (desktopCloudSyncService != null) {
             try { desktopCloudSyncService.shutdownImmediateSync(); } catch (Exception ignored) {}

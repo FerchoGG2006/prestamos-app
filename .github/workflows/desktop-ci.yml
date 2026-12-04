@@ -1,0 +1,123 @@
+name: Kredia CI — Desktop, Mobile, SQL & Security Verification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Vigilancia semanal automática de vulnerabilidades (Lunes 08:00 COT / 13:00 UTC)
+    - cron: '0 13 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  desktop-tests:
+    name: Desktop Java 21 + JavaFX + Spring Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Compile and run full Desktop JUnit 5 suite
+        working-directory: desktop
+        run: .\gradlew.bat compileJava test --console=plain --no-daemon
+
+      - name: Upload JUnit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-test-reports
+          path: desktop/build/reports/tests/test/
+
+  mobile-tests:
+    name: Mobile TypeScript & Finance/Security Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+
+      - name: Run finance, sync & security test suite
+        run: npm run test:finance
+
+  sql-migrations-sanity:
+    name: Verify SQL Migrations Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Flyway and Supabase migrations exist and have no open anon policies
+        run: |
+          test -f desktop/src/main/resources/db/migration/V7__fintech_tier1_hardening.sql
+          test -f supabase/migrations/20261130000000_fintech_tier1_hardening.sql
+          if grep -iE "USING\s*\(\s*true\s*\)" supabase/migrations/20261130000000_fintech_tier1_hardening.sql; then
+            echo "ERROR: Open RLS USING (true) policy detected in migration 020"
+            exit 1
+          fi
+          echo "SQL migration hygiene verified."
+
+  security-audit:
+    name: Security & Dependency Vulnerability Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 for npm audit
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Audit Mobile npm production dependencies (high/critical)
+        working-directory: mobile
+        run: npm audit --omit=dev --audit-level=high || echo "::warning::Revisar vulnerabilidades reportadas por npm audit"
+
+      - name: Trivy filesystem scan (dependencies, secrets & misconfigurations)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,secret,misconfig'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+          format: 'table'
+          exit-code: '0'
+
+      - name: Verify repository documentation has no broken local file:/// links
+        run: |
+          if grep -rnE "file:///[a-zA-Z]:/" README.md SECURITY.md CONTRIBUTING.md docs/PLAYBOOK_RESPUESTA_INCIDENTES.md docs/MATRIZ_ACTIVOS_Y_RIESGOS.md docs/GUIA_CONTINUIDAD_Y_RESPALDOS_321.md; then
+            echo "ERROR: Absolute local file:/// link detected in public documentation"
+            exit 1
+          fi
+          echo "Documentation link hygiene verified."

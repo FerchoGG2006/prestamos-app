@@ -28,6 +28,7 @@ java {
 sourceSets {
     launcher {
         java.srcDir 'src/launcher/java'
+        resources.setSrcDirs([])
     }
 }
 
@@ -35,6 +36,9 @@ eclipse {
     classpath {
         file {
             whenMerged { cp ->
+                cp.entries.removeAll { entry ->
+                    entry.kind == 'lib' && entry.path != null && entry.path.replace('\\', '/').endsWith('build/resources/launcher')
+                }
                 if (!cp.entries.any { it.kind == 'src' && it.path == 'src/launcher/java' }) {
                     cp.entries.add(new org.gradle.plugins.ide.eclipse.model.SourceFolder('src/launcher/java', 'bin/launcher'))
                 }
@@ -62,7 +66,7 @@ dependencies {
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
 
-    testImplementation sourceSets.launcher.output
+    testImplementation sourceSets.launcher.output.classesDirs
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
 }
 
@@ -70,7 +74,7 @@ tasks.register('launcherJar', Jar) {
     dependsOn 'compileLauncherJava'
     group = 'distribution'
     description = 'Builds lightweight ~10 KB pure-JDK KrediaLauncher JAR for OTA updates'
-    from sourceSets.launcher.output
+    from sourceSets.launcher.output.classesDirs
     archiveFileName = 'kredia-launcher.jar'
     destinationDirectory = layout.buildDirectory.dir('launcher-input')
     manifest {
@@ -158,15 +162,28 @@ tasks.register('buildOtaPatch') {
         def sizeBytes = targetJar.length()
         def today = java.time.LocalDate.now().toString()
         def escapedNotes = notes.replace('\\', '\\\\').replace('"', '\\"')
+        def coreJarUrl = "${otaBucketPublicBase}/${targetJarName}"
+        def privKeyB64 = providers.gradleProperty('otaPrivateKeyPkcs8').getOrElse(System.getenv('KREDIA_OTA_PRIVATE_KEY_PKCS8') ?: '').trim()
+        def ed25519Sig = ''
+        if (privKeyB64) {
+            def pkSpec = new java.security.spec.PKCS8EncodedKeySpec(java.util.Base64.decoder.decode(privKeyB64))
+            def privKey = java.security.KeyFactory.getInstance('Ed25519').generatePrivate(pkSpec)
+            def canonical = "${appVer}|${sha256}|${sizeBytes}|${coreJarUrl}"
+            def signer = java.security.Signature.getInstance('Ed25519')
+            signer.initSign(privKey)
+            signer.update(canonical.getBytes('UTF-8'))
+            ed25519Sig = java.util.Base64.encoder.encodeToString(signer.sign())
+        }
 
         def manifestJson = """{
   "latest_version": "${appVer}",
   "min_version": "${minShell}",
   "min_shell_version": "${minShell}",
   "release_date": "${today}",
-  "core_jar_url": "${otaBucketPublicBase}/${targetJarName}",
+  "core_jar_url": "${coreJarUrl}",
   "core_jar_sha256": "${sha256}",
   "core_jar_size_bytes": ${sizeBytes},
+  "core_jar_signature_ed25519": "${ed25519Sig}",
   "installer_url": "${githubReleasesBase}/v${minShell}/Instalador-SistemaCartera-v${minShell}.exe",
   "download_url": "${githubReleasesBase}/v${minShell}/Instalador-SistemaCartera-v${minShell}.exe",
   "release_notes": "${escapedNotes}"

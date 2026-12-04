@@ -3,7 +3,7 @@ import { Alert, Platform, Linking } from 'react-native';
 
 export const CURRENT_APP_VERSION = '1.2.18';
 export const CURRENT_VERSION_CODE = 20;
-export const WEB_BUILD_LABEL = 'web 1.2.37 (2026-11-29)';
+export const WEB_BUILD_LABEL = 'web 1.2.28 (2026-11-25)';
 
 export async function forceReloadWebBundle(): Promise<void> {
   if (Platform.OS !== 'web' || typeof window === 'undefined') {
@@ -14,13 +14,13 @@ export async function forceReloadWebBundle(): Promise<void> {
       const keys = await window.caches.keys();
       await Promise.all(keys.map((k) => window.caches.delete(k)));
     }
-  } catch {}
+  } catch { }
   try {
     if (window.navigator?.serviceWorker) {
       const regs = await window.navigator.serviceWorker.getRegistrations();
       await Promise.all(regs.map((r) => r.unregister()));
     }
-  } catch {}
+  } catch { }
   window.location.replace(`${window.location.origin}/?_v=${Date.now()}`);
 }
 
@@ -48,7 +48,7 @@ export async function checkWebBundleUpdate(): Promise<boolean> {
         const keys = await window.caches.keys();
         await Promise.all(keys.map((k) => window.caches.delete(k)));
       }
-    } catch {}
+    } catch { }
     window.location.replace(`${window.location.origin}/?_v=${Date.now()}`);
     return true;
   } catch {
@@ -127,7 +127,7 @@ export async function checkAndDownloadUpdate(silent: boolean = true): Promise<bo
             const keys = await window.caches.keys();
             await Promise.all(keys.map((k) => window.caches.delete(k)));
           }
-        } catch {}
+        } catch { }
         try {
           const url = new URL(window.location.href);
           url.searchParams.set('reload', Date.now().toString());
@@ -408,8 +408,7 @@ export async function checkAllUpdates(options?: {
     } else {
       Alert.alert(
         apkCheck.isForce ? 'Actualización Obligatoria' : 'Nueva Versión Disponible',
-        `Está disponible la versión ${apkCheck.versionInfo.latest_version} de Kredia.\n\n${
-          apkCheck.versionInfo.release_notes || 'Mejoras y correcciones en la aplicación.'
+        `Está disponible la versión ${apkCheck.versionInfo.latest_version} de Kredia.\n\n${apkCheck.versionInfo.release_notes || 'Mejoras y correcciones en la aplicación.'
         }`,
         [
           ...(apkCheck.isForce ? [] : [{ text: 'Más tarde', style: 'cancel' as const }]),
