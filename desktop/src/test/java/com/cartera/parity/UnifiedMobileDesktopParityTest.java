@@ -416,4 +416,116 @@ class UnifiedMobileDesktopParityTest {
         assertEquals("cm-c1", deduped.get(0).getId());
         assertEquals("cm-r1", deduped.get(1).getId());
     }
+
+    @Test
+    void remoteSettledHydrationClosesExistingOpenSessionAndAdvancesOperatingDateToZero() throws Exception {
+        String routeId = "route-sat-set";
+        String collectorId = "usr-col-sat";
+        seedRouteAndUsers(routeId, collectorId, BigDecimal.ZERO);
+
+        LoanEntity loan = seedCustomerAndLoan(routeId, collectorId, "sat1",
+                new BigDecimal("100000"), new BigDecimal("120000"), 10, LocalDate.of(2026, 12, 1));
+
+        // 3 cobros del sábado en jornada 2026-12-03 sumando $37.000 + sesión local abierta
+        String sessionId = "session-2026-12-03-" + routeId;
+        collectionSessionRepository.saveAndFlush(new CollectionSessionEntity(
+                sessionId, routeId, collectorId, "2026-12-03",
+                "2026-12-05T13:00:00", null, "ABIERTA",
+                new BigDecimal("50000"), new BigDecimal("37000"), "Jornada abierta"
+        ));
+        paymentRepository.save(new PaymentEntity(
+                "pay-sat-1", "idem-sat-1", loan.getId(), loan.getCustomerId(), collectorId, sessionId,
+                new BigDecimal("15000"), "EFECTIVO", "APLICADO", "2026-12-03", "Abono 1"
+        ));
+        paymentRepository.save(new PaymentEntity(
+                "pay-sat-2", "idem-sat-2", loan.getId(), loan.getCustomerId(), collectorId, sessionId,
+                new BigDecimal("10000"), "EFECTIVO", "APLICADO", "2026-12-03", "Abono 2"
+        ));
+        paymentRepository.save(new PaymentEntity(
+                "pay-sat-3", "idem-sat-3", loan.getId(), loan.getCustomerId(), collectorId, sessionId,
+                new BigDecimal("12000"), "EFECTIVO", "APLICADO", "2026-12-03", "Abono 3"
+        ));
+
+        // Antes de llegar la liquidación remota: Desktop muestra 2026-12-03 con $37.000
+        LocalDate beforeDate = operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 7));
+        assertEquals(LocalDate.of(2026, 12, 3), beforeDate);
+        assertMoney("37000", collectionsService.getDailyMetricsForRoute(beforeDate, routeId).collectedToday(),
+                "Antes de sincronizar la liquidación del móvil, la jornada 2026-12-03 sigue abierta con $37.000");
+
+        // Simular llegada desde Supabase de la liquidación SETTLED hecha en el celular
+        ObjectNode remoteSet = MAPPER.createObjectNode();
+        remoteSet.put("id", "set-mobile-2026-12-03");
+        remoteSet.put("session_id", sessionId);
+        remoteSet.put("route_id", routeId);
+        remoteSet.put("collector_id", collectorId);
+        remoteSet.put("settlement_date", "2026-12-03");
+        remoteSet.put("status", "SETTLED");
+        remoteSet.put("settled_at", "2026-12-05T23:50:00Z");
+        ObjectNode payload = remoteSet.putObject("payload");
+        payload.put("expectedCollection", 50000);
+        payload.put("actualCollection", 37000);
+        payload.put("cashDifference", 0);
+
+        ObjectNode remoteUser = MAPPER.createObjectNode();
+        remoteUser.put("id", collectorId);
+        remoteUser.put("username", "cob_" + collectorId);
+        remoteUser.put("name", "Cobrador Sabado");
+        remoteUser.put("role", "COBRADOR");
+        remoteUser.put("is_active", true);
+
+        ObjectNode remoteRoute = MAPPER.createObjectNode();
+        remoteRoute.put("id", routeId);
+        remoteRoute.put("name", "Galeria");
+        remoteRoute.put("collector_id", collectorId);
+        remoteRoute.put("initial_cash_base", 0);
+        remoteRoute.put("is_active", true);
+
+        SupabaseRegistryClient stubClient = new SupabaseRegistryClient() {
+            @Override
+            public List<com.fasterxml.jackson.databind.JsonNode> fetchOfficeRows(String url, String key, String table, String officeId) {
+                return switch (table) {
+                    case "users" -> List.of(remoteUser);
+                    case "routes" -> List.of(remoteRoute);
+                    case "daily_settlements" -> List.of(remoteSet);
+                    default -> List.of();
+                };
+            }
+            @Override
+            public Optional<com.fasterxml.jackson.databind.JsonNode> fetchOfficeSettings(String url, String key, String officeId) {
+                return Optional.empty();
+            }
+            @Override
+            public java.util.Set<String> fetchDeletedCustomerIds(String url, String key, String officeId) {
+                return java.util.Set.of();
+            }
+        };
+
+        DesktopCloudSyncService syncService = new DesktopCloudSyncService(
+                authService, licensingService, stubClient, backupService, ledgerService, txManager, jdbcTemplate,
+                userRepository, routeRepository, customerRepository, loanRepository, installmentRepository,
+                paymentRepository, allocationRepository, renewalRepository, cashMovementRepository,
+                settingRepository, auditLogRepository, collectionSessionRepository, dailySettlementRepository,
+                paymentPromiseRepository
+        );
+        var remoteOffice = new SupabaseRegistryClient.RemoteOffice(
+                "off-fbv-test", "Inversiones FBV", "KRD-FBV-TEST", "ACTIVE", "LIFETIME", "", "Dueño", "Bogota", "300"
+        );
+        var m = DesktopCloudSyncService.class.getDeclaredMethod(
+                "hydrateOfficeFromCloud",
+                String.class, String.class, SupabaseRegistryClient.RemoteOffice.class,
+                boolean.class, com.fasterxml.jackson.databind.JsonNode.class, String.class
+        );
+        m.setAccessible(true);
+        m.invoke(syncService, "https://example.supabase.co", "anon", remoteOffice, false, null, null);
+
+        // Verificar que la sesión abierta local pasó a CERRADA y la jornada avanza a 2026-12-07 con $0 cobrado
+        CollectionSessionEntity hydratedSession = collectionSessionRepository.findById(sessionId).orElseThrow();
+        assertEquals("CERRADA", hydratedSession.getStatus(), "La sesión local ABIERTA debe cerrarse al llegar el SETTLED remoto");
+        assertTrue(dailySettlementRepository.findById("set-mobile-2026-12-03").isPresent(), "Liquidación remota debe persistirse en SQLite");
+
+        LocalDate afterDate = operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 7));
+        assertEquals(LocalDate.of(2026, 12, 7), afterDate, "Tras llegar el cierre de 2026-12-03, la jornada debe avanzar al día abierto actual");
+        assertMoney("0", collectionsService.getDailyMetricsForRoute(afterDate, routeId).collectedToday(),
+                "En la nueva jornada tras liquidar el sábado en el celular, Cobrado Hoy en Desktop debe quedar en $0");
+    }
 }

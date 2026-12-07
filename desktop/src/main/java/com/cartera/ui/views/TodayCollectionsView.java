@@ -115,7 +115,6 @@ public class TodayCollectionsView extends VBox {
     private final TableView<CollectionItem> table = new TableView<>();
 
     private Button btnReportExpense;
-    private Button btnSyncMobile;
     private Button btnAutoSort;
     private Button btnMoveUp;
     private Button btnMoveDown;
@@ -251,19 +250,13 @@ public class TodayCollectionsView extends VBox {
         btnReportExpense.setStyle("-fx-font-size: 12px; -fx-padding: 7 12;");
         btnReportExpense.setOnAction(e -> openReportExpenseDialog());
 
-        // Botón Sincronizar Móvil (Solo ADMIN / SUPERVISOR)
-        btnSyncMobile = new Button("Sincronizar Móvil");
-        btnSyncMobile.getStyleClass().add("btn-primary");
-        btnSyncMobile.setStyle("-fx-font-size: 12px; -fx-padding: 7 14;");
-        btnSyncMobile.setOnAction(e -> openSyncMobileDialog());
-
         // Botón Actualizar
         Button btnRefresh = new Button("Actualizar");
         btnRefresh.getStyleClass().add("btn-secondary");
         btnRefresh.setStyle("-fx-font-size: 12px; -fx-padding: 7 12;");
         btnRefresh.setOnAction(e -> refreshData());
 
-        FlowPane actions = UiLabels.actionFlow(8, 8, btnReportExpense, btnSyncMobile, btnRefresh);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnReportExpense, btnRefresh);
         top.getChildren().addAll(titleBox, actions);
         getChildren().add(top);
     }
@@ -881,38 +874,8 @@ public class TodayCollectionsView extends VBox {
         });
     }
 
-    private void openSyncMobileDialog() {
-        if (!UserSessionContext.canCurrentUserReverseOrCancel()) {
-            showAlert(Alert.AlertType.WARNING, "Acceso Restringido",
-                    "La sincronización de oficina con dispositivos móviles está reservada para Administradores y Supervisores.");
-            return;
-        }
-        new ImportMobileSyncDialog(
-                primaryStage,
-                paymentUseCase,
-                cashMovementRepository,
-                customerRepository,
-                loanRepository,
-                installmentRepository,
-                createLoanUseCase,
-                renewalRepository,
-                paymentPromiseRepository,
-                auditLogRepository,
-                syncProcessorService,
-                lanSyncServerService,
-                () -> {
-                    refreshData();
-                    if (onDataUpdated != null) onDataUpdated.run();
-                }
-        ).show();
-    }
-
     public void refreshData() {
         boolean isCollector = UserSessionContext.getSession().map(UserSession::isCollector).orElse(false);
-        if (btnSyncMobile != null) {
-            btnSyncMobile.setVisible(!isCollector);
-            btnSyncMobile.setManaged(!isCollector);
-        }
         if (btnReportExpense != null) {
             boolean allowExp = !isCollector || isPolicyEnabled("route_allow_expenses");
             btnReportExpense.setVisible(allowExp);

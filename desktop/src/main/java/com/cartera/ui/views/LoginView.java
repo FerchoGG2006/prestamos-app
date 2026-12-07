@@ -39,6 +39,7 @@ public class LoginView extends StackPane {
     private final RememberedLoginStore rememberedLoginStore = RememberedLoginStore.defaultStore();
     private OfficeLicensingService licensingService;
     private com.cartera.sync.application.DesktopCloudSyncService cloudSyncService;
+    private CreatorSupportServices creatorSupportServices;
 
     private int logoTapCount = 0;
     private long lastLogoTapMs = 0L;
@@ -51,6 +52,10 @@ public class LoginView extends StackPane {
 
     public void setCloudSyncService(com.cartera.sync.application.DesktopCloudSyncService cloudSyncService) {
         this.cloudSyncService = cloudSyncService;
+    }
+
+    public void setCreatorSupportServices(CreatorSupportServices creatorSupportServices) {
+        this.creatorSupportServices = creatorSupportServices;
     }
 
     private final Label lblActiveOfficeBadge = new Label();
@@ -280,7 +285,7 @@ public class LoginView extends StackPane {
             return;
         }
         try {
-            new VendorLicensingDialog(st, licensingService, cloudSyncService, this::handleMasterOfficeEntered).show();
+            new VendorLicensingDialog(st, licensingService, cloudSyncService, this::handleMasterOfficeEntered, creatorSupportServices).show();
             refreshDynamicData();
         } catch (Throwable ex) {
             LOG.error("Error abriendo Panel Comercial de Distribuidor", ex);

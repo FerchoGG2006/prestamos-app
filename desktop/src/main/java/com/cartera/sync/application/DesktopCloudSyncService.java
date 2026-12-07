@@ -1497,12 +1497,22 @@ public class DesktopCloudSyncService {
                     String statusLabel = "SETTLED".equalsIgnoreCase(s.path("status").asText("SETTLED"))
                             ? "LIQUIDADA" : s.path("status").asText("LIQUIDADA");
 
-                    if (collectionSessionRepository.findById(sessionId).isEmpty()) {
+                    Optional<CollectionSessionEntity> existingSessionOpt = collectionSessionRepository.findById(sessionId);
+                    if (existingSessionOpt.isEmpty()) {
                         collectionSessionRepository.saveAndFlush(new CollectionSessionEntity(
                                 sessionId, rid, colId, settleDate, settledAt, settledAt,
                                 "CERRADA", expectedCol, actualCol,
                                 "Liquidación sincronizada desde la nube"
                         ));
+                    } else {
+                        CollectionSessionEntity existingSession = existingSessionOpt.get();
+                        if (!"CERRADA".equalsIgnoreCase(existingSession.getStatus())) {
+                            existingSession.setStatus("CERRADA");
+                            existingSession.setClosedAt(settledAt);
+                            existingSession.setExpectedCollection(expectedCol);
+                            existingSession.setActualCollection(actualCol);
+                            collectionSessionRepository.saveAndFlush(existingSession);
+                        }
                     }
                     dailySettlementRepository.save(new DailySettlementEntity(
                             sid, sessionId, expectedCol, actualCol, cashDiff,

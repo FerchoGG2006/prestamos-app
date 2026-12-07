@@ -81,9 +81,18 @@ class SupabaseSyncService {
     try {
       const tok = sessionToken !== undefined ? sessionToken.trim() : this.sessionToken;
       this.sessionToken = tok;
+      const fetchWithTimeout: typeof fetch = (input, init) => {
+        if (typeof AbortController === 'undefined' || init?.signal) {
+          return fetch(input, init);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20_000);
+        return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+      };
       this.client = createClient(url.trim(), anonKey.trim(), {
         global: {
           headers: tok ? { 'x-kredia-session': tok } : {},
+          fetch: fetchWithTimeout,
         },
         auth: {
           persistSession: false,
@@ -482,8 +491,14 @@ class SupabaseSyncService {
         updated_at: new Date().toISOString(),
       };
 
-      const { error } = await this.client.from('offices').upsert(payload);
-      if (error) throw error;
+      if (existingOffice) {
+        const { id: _ignoreId, ...updateFields } = payload;
+        const { error } = await this.client.from('offices').update(updateFields).eq('id', officeId);
+        if (error) throw error;
+      } else {
+        const { error } = await this.client.from('offices').upsert(payload);
+        if (error) throw error;
+      }
       return true;
     } catch (err) {
       console.warn('[SupabaseSyncService] upsertOffice error:', err);
@@ -824,16 +839,27 @@ class SupabaseSyncService {
         }));
         for (let i = 0; i < setRows.length; i += chunkSize) {
           const chunk = setRows.slice(i, i + chunkSize);
-          const { error } = await this.client.from('daily_settlements').upsert(chunk);
+          // Liquidaciones selladas son inmutables (append-only): usar ignoreDuplicates para ejecutar
+          // ON CONFLICT (id) DO NOTHING sin disparar trg_daily_settlements_immutable sobre cierres históricos.
+          const { error } = await this.client
+            .from('daily_settlements')
+            .upsert(chunk, { onConflict: 'id', ignoreDuplicates: true });
           if (error) {
-            const msg = String(error.message || error.code || '');
-            if (msg.includes('23505') || msg.includes('uq_daily_settlements') || msg.includes('409')) {
+            const code = String(error.code || '');
+            const msg = `${code} ${String(error.message || '')}`;
+            if (
+              msg.includes('23505') ||
+              msg.includes('uq_daily_settlements') ||
+              msg.includes('409') ||
+              msg.includes('42501') ||
+              msg.includes('IMMUTABLE_SETTLEMENT_VIOLATION')
+            ) {
               for (const row of chunk) {
                 const { error: rowErr } = await this.client
                   .from('daily_settlements')
                   .upsert(row, { onConflict: 'id', ignoreDuplicates: true });
                 if (rowErr) {
-                  console.warn('[SupabaseSyncService] Liquidación duplicada omitida:', row.id, rowErr.message);
+                  console.warn('[SupabaseSyncService] Liquidación ya sellada/duplicada omitida:', row.id, rowErr.message);
                 }
               }
             } else {

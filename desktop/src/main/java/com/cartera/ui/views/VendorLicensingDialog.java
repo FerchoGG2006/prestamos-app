@@ -34,6 +34,7 @@ public class VendorLicensingDialog {
     private final OfficeLicensingService licensingService;
     private final DesktopCloudSyncService cloudSyncService;
     private final Consumer<UserSession> onOfficeEntered;
+    private final CreatorSupportServices supportServices;
     private final Stage owner;
     private Stage activeModal;
 
@@ -42,7 +43,7 @@ public class VendorLicensingDialog {
     private final Label lblStatus = new Label();
 
     public VendorLicensingDialog(Stage owner, OfficeLicensingService licensingService) {
-        this(owner, licensingService, null, null);
+        this(owner, licensingService, null, null, null);
     }
 
     public VendorLicensingDialog(
@@ -51,10 +52,21 @@ public class VendorLicensingDialog {
             DesktopCloudSyncService cloudSyncService,
             Consumer<UserSession> onOfficeEntered
     ) {
+        this(owner, licensingService, cloudSyncService, onOfficeEntered, null);
+    }
+
+    public VendorLicensingDialog(
+            Stage owner,
+            OfficeLicensingService licensingService,
+            DesktopCloudSyncService cloudSyncService,
+            Consumer<UserSession> onOfficeEntered,
+            CreatorSupportServices supportServices
+    ) {
         this.owner = owner;
         this.licensingService = licensingService;
         this.cloudSyncService = cloudSyncService;
         this.onOfficeEntered = onOfficeEntered;
+        this.supportServices = supportServices;
     }
 
     public void show() {
@@ -67,12 +79,12 @@ public class VendorLicensingDialog {
             modal.initOwner(owner);
         }
         modal.initModality(Modality.APPLICATION_MODAL);
-        modal.setTitle("Panel Comercial — Registro de Oficinas y Licencias");
+        modal.setTitle("Panel Maestro del Creador — Oficinas, Respaldos y Seguridad");
         this.activeModal = modal;
 
-        VBox root = new VBox(14);
-        root.setPadding(new Insets(20));
-        root.setStyle("-fx-background-color: #f8fafc;");
+        VBox officesRoot = new VBox(14);
+        officesRoot.setPadding(new Insets(18));
+        officesRoot.setStyle("-fx-background-color: #f8fafc;");
 
         Label title = new Label("Panel Comercial de Oficinas y Licencias");
         title.setStyle("-fx-font-size: 18px; -fx-font-weight: 900; -fx-text-fill: #0f172a;");
@@ -94,20 +106,44 @@ public class VendorLicensingDialog {
         lblStatus.setWrapText(true);
         lblStatus.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #0f766e;");
 
-        root.getChildren().addAll(title, subtitle, cloudPane, registerPane, legacyBar, tableCard, lblStatus);
+        officesRoot.getChildren().addAll(title, subtitle, cloudPane, registerPane, legacyBar, tableCard, lblStatus);
         VBox.setVgrow(tableCard, Priority.ALWAYS);
-        UiLabels.ensureReadableButtons(root);
+        UiLabels.ensureReadableButtons(officesRoot);
 
-        ScrollPane scroll = new ScrollPane(root);
-        scroll.setFitToWidth(true);
-        scroll.setStyle("-fx-background-color: #f8fafc;");
+        ScrollPane officesScroll = new ScrollPane(officesRoot);
+        officesScroll.setFitToWidth(true);
+        officesScroll.setStyle("-fx-background-color: #f8fafc;");
 
-        Scene scene = new Scene(scroll, 980, 740);
+        TabPane tabs = new TabPane();
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.setStyle("-fx-background-color: #f8fafc;");
+
+        Tab tabOffices = new Tab("Oficinas y Licencias", officesScroll);
+        tabs.getTabs().add(tabOffices);
+
+        CreatorSupportPane supportPane = null;
+        if (supportServices != null) {
+            supportPane = new CreatorSupportPane(modal, supportServices);
+            Tab tabSupport = new Tab("Soporte Técnico, Respaldos y Seguridad", supportPane);
+            final CreatorSupportPane supportRef = supportPane;
+            tabSupport.setOnSelectionChanged(ev -> {
+                if (tabSupport.isSelected()) {
+                    supportRef.refreshAll();
+                }
+            });
+            tabs.getTabs().add(tabSupport);
+        }
+
+        Scene scene = new Scene(tabs, 1020, 760);
         modal.setScene(scene);
+        final CreatorSupportPane supportRefOnShow = supportPane;
         modal.setOnShown(ev -> {
             modal.toFront();
             modal.requestFocus();
             refreshOffices();
+            if (supportRefOnShow != null) {
+                supportRefOnShow.refreshAll();
+            }
         });
         try {
             modal.showAndWait();

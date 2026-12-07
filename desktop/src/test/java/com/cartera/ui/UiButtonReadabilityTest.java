@@ -128,6 +128,7 @@ class UiButtonReadabilityTest {
                 "views/ImportMobileSyncDialog.java",
                 "views/RecoveryDialog.java",
                 "views/VendorLicensingDialog.java",
+                "views/CreatorSupportPane.java",
                 "views/NotificationsDialog.java",
                 "views/CreateLoanDialog.java",
                 "views/CustomerOperationsDialog.java",
@@ -152,7 +153,7 @@ class UiButtonReadabilityTest {
 
         String config = Files.readString(uiRoot.resolve("views/ConfigurationView.java"));
         assertTrue(config.contains("colRouteActions.setMinWidth(175)"), "ConfigurationView routes colRouteActions must reserve minWidth");
-        assertTrue(config.contains("colAction.setMinWidth(245)"), "ConfigurationView users colAction must reserve minWidth for Editar + Contener + Desactivar");
+        assertTrue(config.contains("colAction.setMinWidth(165)"), "ConfigurationView users colAction must reserve minWidth for Editar + Desactivar");
 
         String history = Files.readString(uiRoot.resolve("views/CreditHistoryView.java"));
         assertTrue(history.contains("colActions.setMinWidth(105)"), "CreditHistoryView colActions must reserve minWidth for Ver Cuotas");

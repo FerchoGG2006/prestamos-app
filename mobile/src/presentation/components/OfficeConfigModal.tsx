@@ -173,6 +173,51 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
     }
   };
 
+  const hydrateFormFromStore = () => {
+    const cfg = localStore.getOfficeConfig();
+    setCompanyName(cfg.companyName || '');
+    setTaxId(cfg.taxId || '');
+    setCity(cfg.city || '');
+    setAddress(cfg.address || '');
+    setSupportPhone(cfg.supportPhone || '');
+    setReceiptFooterMessage(cfg.receiptFooterMessage || '');
+    setOfficeServerUrl(cfg.officeServerUrl || 'http://192.168.1.10:8765');
+
+    setPaperworkFeeEnabled(cfg.paperworkFeeEnabled ?? true);
+    setPaperworkRateStr((cfg.paperworkRate || 5000).toString());
+    setDefaultInterestRateStr(Math.round((cfg.defaultInterestRate || 0.2) * 100).toString());
+    setDefaultInstallmentsCountStr((cfg.defaultInstallmentsCount || 30).toString());
+    setExcludeSundays(cfg.excludeSundays ?? true);
+    setGraceDaysStr((cfg.graceDays || 0).toString());
+
+    setAllowRouteNewLoans(cfg.allowRouteNewLoans ?? true);
+    setAllowCollectorExpenses(cfg.allowCollectorExpenses ?? true);
+    setAllowRouteReorder(cfg.allowRouteReorder ?? false);
+    setAllowPartialPayments(cfg.allowPartialPayments ?? true);
+    setMaxNewLoanLimitStr((cfg.maxNewLoanLimit || 500000).toString());
+
+    const loadedRoutes = [...localStore.getRoutes()];
+    const loadedUsers = [...localStore.getUsers()];
+    setRoutesList(loadedRoutes);
+    setUsersList(loadedUsers);
+
+    const caps: Record<string, { targetAdminStr: string; cashBaseStr: string }> = {};
+    loadedRoutes.forEach((r) => {
+      caps[r.id] = {
+        targetAdminStr: (r.targetAdministrative ?? 0).toString(),
+        cashBaseStr: (r.initialCashBase ?? 0).toString(),
+      };
+    });
+    setRouteCapitals(caps);
+
+    const adm = loadedUsers.find((u) => u.role === 'ADMIN' || u.role === 'SUPER_ADMIN');
+    if (adm) {
+      setAdminNameEdit(adm.name || 'Administración General');
+      setAdminUserEdit(adm.username || 'admin');
+      setAdminPassEdit('');
+    }
+  };
+
   useEffect(() => {
     if (visible) {
       const targetTab = initialTab || 'EMPRESA';
@@ -181,48 +226,7 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
         scrollToTab(targetTab);
         bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
       }, 100);
-      const cfg = localStore.getOfficeConfig();
-      setCompanyName(cfg.companyName || '');
-      setTaxId(cfg.taxId || '');
-      setCity(cfg.city || '');
-      setAddress(cfg.address || '');
-      setSupportPhone(cfg.supportPhone || '');
-      setReceiptFooterMessage(cfg.receiptFooterMessage || '');
-      setOfficeServerUrl(cfg.officeServerUrl || 'http://192.168.1.10:8765');
-
-      setPaperworkFeeEnabled(cfg.paperworkFeeEnabled ?? true);
-      setPaperworkRateStr((cfg.paperworkRate || 5000).toString());
-      setDefaultInterestRateStr(Math.round((cfg.defaultInterestRate || 0.2) * 100).toString());
-      setDefaultInstallmentsCountStr((cfg.defaultInstallmentsCount || 30).toString());
-      setExcludeSundays(cfg.excludeSundays ?? true);
-      setGraceDaysStr((cfg.graceDays || 0).toString());
-
-      setAllowRouteNewLoans(cfg.allowRouteNewLoans ?? true);
-      setAllowCollectorExpenses(cfg.allowCollectorExpenses ?? true);
-      setAllowRouteReorder(cfg.allowRouteReorder ?? false);
-      setAllowPartialPayments(cfg.allowPartialPayments ?? true);
-      setMaxNewLoanLimitStr((cfg.maxNewLoanLimit || 500000).toString());
-
-      const loadedRoutes = [...localStore.getRoutes()];
-      const loadedUsers = [...localStore.getUsers()];
-      setRoutesList(loadedRoutes);
-      setUsersList(loadedUsers);
-
-      const caps: Record<string, { targetAdminStr: string; cashBaseStr: string }> = {};
-      loadedRoutes.forEach((r) => {
-        caps[r.id] = {
-          targetAdminStr: (r.targetAdministrative ?? 0).toString(),
-          cashBaseStr: (r.initialCashBase ?? 0).toString(),
-        };
-      });
-      setRouteCapitals(caps);
-
-      const adm = loadedUsers.find((u) => u.role === 'ADMIN' || u.role === 'SUPER_ADMIN');
-      if (adm) {
-        setAdminNameEdit(adm.name || 'Administración General');
-        setAdminUserEdit(adm.username || 'admin');
-        setAdminPassEdit('');
-      }
+      hydrateFormFromStore();
       setEditingRouteId(null);
       setRouteFeedback(null);
       return () => clearTimeout(timer);
@@ -2048,7 +2052,10 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
                     onPress={async () => {
                       const targetUrl = (officeServerUrl || 'http://192.168.1.10:8765').trim();
                       await localStore.updateOfficeConfig({ officeServerUrl: targetUrl });
-                      const ok = await cloudSyncEngine.syncBidirectional(targetUrl);
+                      const explicitLanUrl =
+                        targetUrl && targetUrl !== 'http://192.168.1.10:8765' ? targetUrl : undefined;
+                      const ok = await cloudSyncEngine.syncBidirectional(explicitLanUrl);
+                      hydrateFormFromStore();
                       onSuccess();
                       const status = cloudSyncEngine.getStatus();
                       if (Platform.OS === 'web') {

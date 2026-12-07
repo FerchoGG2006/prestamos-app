@@ -2,8 +2,6 @@ package com.cartera.ui.views;
 
 import com.cartera.analytics.application.FraudDetectionService;
 import com.cartera.analytics.application.PortfolioAnalyticsService;
-import com.cartera.analytics.application.SecurityKriService;
-import com.cartera.infrastructure.security.ForensicEvidenceService;
 import com.cartera.infrastructure.persistence.entity.CustomerEntity;
 import com.cartera.infrastructure.persistence.entity.InstallmentEntity;
 import com.cartera.infrastructure.persistence.entity.LoanEntity;
@@ -15,9 +13,7 @@ import com.cartera.infrastructure.persistence.repository.InstallmentRepository;
 import com.cartera.infrastructure.persistence.repository.LoanRepository;
 import com.cartera.infrastructure.persistence.repository.PaymentRepository;
 import com.cartera.infrastructure.security.UserSessionContext;
-import com.cartera.infrastructure.telemetry.DesktopTelemetryService;
 import com.cartera.ledger.application.DoubleEntryAccountingService;
-import com.cartera.ledger.application.ImmutableLedgerService;
 import com.cartera.reports.application.ExcelReportExporter;
 import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
@@ -60,45 +56,23 @@ public class ReportsView extends VBox {
     private AppUserRepository appUserRepository;
     private PortfolioAnalyticsService analyticsService;
     private FraudDetectionService fraudDetectionService;
-    private ImmutableLedgerService ledgerService;
     private DoubleEntryAccountingService doubleEntryService;
-    private DesktopTelemetryService telemetryService;
-    private SecurityKriService securityKriService;
-    private ForensicEvidenceService forensicEvidenceService;
 
     public void setAppUserRepository(AppUserRepository appUserRepository) {
         this.appUserRepository = appUserRepository;
         if (auditLogRepository != null) {
             auditView = new AuditView(auditLogRepository, appUserRepository, true);
-            if (forensicEvidenceService != null) {
-                auditView.setForensicEvidenceService(forensicEvidenceService, ownerStage);
-            }
         }
     }
 
-    public void setFintechServices(
+    public void setBusinessAnalyticsServices(
             PortfolioAnalyticsService analyticsService,
             FraudDetectionService fraudDetectionService,
-            ImmutableLedgerService ledgerService,
-            DoubleEntryAccountingService doubleEntryService,
-            DesktopTelemetryService telemetryService
+            DoubleEntryAccountingService doubleEntryService
     ) {
         this.analyticsService = analyticsService;
         this.fraudDetectionService = fraudDetectionService;
-        this.ledgerService = ledgerService;
         this.doubleEntryService = doubleEntryService;
-        this.telemetryService = telemetryService;
-    }
-
-    public void setCyberResilienceServices(
-            SecurityKriService securityKriService,
-            ForensicEvidenceService forensicEvidenceService
-    ) {
-        this.securityKriService = securityKriService;
-        this.forensicEvidenceService = forensicEvidenceService;
-        if (auditView != null && forensicEvidenceService != null) {
-            auditView.setForensicEvidenceService(forensicEvidenceService, ownerStage);
-        }
     }
 
     private AuditView auditView;
@@ -114,11 +88,6 @@ public class ReportsView extends VBox {
     private final Label lblPar30 = new Label("0% ($ 0)");
     private final Label lblPar90 = new Label("0% ($ 0)");
     private final Label lblCashflowSummary = new Label("7d: $ 0 | 15d: $ 0 | 30d: $ 0");
-    private final Label lblLedgerIntegrity = new Label("Sin verificar");
-    private final Label lblTelemetrySummary = new Label("Salud del sistema: OK");
-    private final Label lblKriBadge = new Label("RIESGO: PENDIENTE");
-    private final Label lblKriMetrics = new Label("Evaluando postura de ciberseguridad (KRI)...");
-    private final Label lblKriRecommendations = new Label();
     private final ObservableList<PortfolioAnalyticsService.VintageCohort> vintageRows = FXCollections.observableArrayList();
     private final ObservableList<FraudDetectionService.FraudAlert> fraudRows = FXCollections.observableArrayList();
 
@@ -342,9 +311,6 @@ public class ReportsView extends VBox {
 
         if (auditLogRepository != null) {
             auditView = new AuditView(auditLogRepository, appUserRepository, true);
-            if (forensicEvidenceService != null) {
-                auditView.setForensicEvidenceService(forensicEvidenceService, ownerStage);
-            }
         } else if (btnTabAudit != null) {
             btnTabAudit.setVisible(false);
             btnTabAudit.setManaged(false);
@@ -371,47 +337,17 @@ public class ReportsView extends VBox {
                 createMetricCard("PAR 90+ días", lblPar90)
         );
 
-        // 2. Proyección de flujo de caja + Integridad del Libro Mayor + Telemetría
-        VBox healthCard = new VBox(10);
-        healthCard.getStyleClass().add("metric-card");
-        Label lblHealthTitle = new Label("Proyección de Flujo de Caja, Integridad Contable y Salud Operativa");
-        lblHealthTitle.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
-        lblCashflowSummary.setStyle("-fx-font-size: 12.5px; -fx-font-weight: bold; -fx-text-fill: #15803d;");
-        lblLedgerIntegrity.setStyle("-fx-font-size: 12px; -fx-text-fill: #1e293b;");
-        lblLedgerIntegrity.setWrapText(true);
-        lblTelemetrySummary.setStyle("-fx-font-size: 11.5px; -fx-text-fill: #64748b;");
-        lblTelemetrySummary.setWrapText(true);
-
-        Button btnVerifyLedger = UiLabels.keepFullText(new Button("Verificar Integridad Hash-Chain y Partida Doble"));
-        btnVerifyLedger.getStyleClass().add("btn-secondary");
-        btnVerifyLedger.setOnAction(e -> verifyLedgerIntegrityNow());
-
-        healthCard.getChildren().addAll(lblHealthTitle, lblCashflowSummary, lblLedgerIntegrity, lblTelemetrySummary, btnVerifyLedger);
-
-        // 2b. Tarjeta de Postura de Ciberseguridad (KRI — AF8 UT1-UT5)
-        VBox kriCard = new VBox(8);
-        kriCard.getStyleClass().add("metric-card");
-        HBox kriHeader = new HBox(10);
-        kriHeader.setAlignment(Pos.CENTER_LEFT);
-        Label lblKriTitle = new Label("Postura de Ciberseguridad y Continuidad (KRI)");
-        lblKriTitle.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
-        lblKriBadge.setStyle("-fx-background-color: #e2e8f0; -fx-text-fill: #334155; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 10; -fx-background-radius: 12;");
-        Region kriSpacer = new Region();
-        HBox.setHgrow(kriSpacer, Priority.ALWAYS);
-        Button btnExportForensicQuick = UiLabels.keepFullText(new Button("Exportar Evidencia Forense"));
-        btnExportForensicQuick.getStyleClass().add("btn-secondary");
-        btnExportForensicQuick.setOnAction(e -> {
-            if (auditView != null) {
-                auditView.openForensicExportDialog();
-            }
-        });
-        kriHeader.getChildren().addAll(lblKriTitle, lblKriBadge, kriSpacer, btnExportForensicQuick);
-
-        lblKriMetrics.setStyle("-fx-font-size: 12px; -fx-text-fill: #1e293b;");
-        lblKriMetrics.setWrapText(true);
-        lblKriRecommendations.setStyle("-fx-font-size: 11.5px; -fx-text-fill: #475569;");
-        lblKriRecommendations.setWrapText(true);
-        kriCard.getChildren().addAll(kriHeader, lblKriMetrics, lblKriRecommendations);
+        // 2. Proyección de flujo de caja esperado (solo negocio)
+        VBox cashflowCard = new VBox(8);
+        cashflowCard.getStyleClass().add("metric-card");
+        Label lblCashflowTitle = new Label("Proyección de Flujo de Caja Esperado");
+        lblCashflowTitle.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
+        lblCashflowSummary.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #15803d;");
+        lblCashflowSummary.setWrapText(true);
+        Label lblCashflowHint = new Label("Estimación de recaudos por cuotas programadas en los próximos 7, 15 y 30 días.");
+        lblCashflowHint.setStyle("-fx-font-size: 11.5px; -fx-text-fill: #64748b;");
+        lblCashflowHint.setWrapText(true);
+        cashflowCard.getChildren().addAll(lblCashflowTitle, lblCashflowSummary, lblCashflowHint);
 
         // 3. Tabla de Cosechas Mensuales (Vintage)
         VBox vintageCard = new VBox(8);
@@ -461,23 +397,11 @@ public class ReportsView extends VBox {
         fraudTable.getColumns().addAll(fcSev, fcTitle, fcActor, fcDetail);
         fraudCard.getChildren().addAll(lblFraudTitle, fraudTable);
 
-        box.getChildren().addAll(parRow, healthCard, kriCard, vintageCard, fraudCard);
+        box.getChildren().addAll(parRow, cashflowCard, vintageCard, fraudCard);
         ScrollPane scroll = new ScrollPane(box);
         scroll.setFitToWidth(true);
         scroll.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
         return scroll;
-    }
-
-    private void verifyLedgerIntegrityNow() {
-        if (ledgerService == null) {
-            lblLedgerIntegrity.setText("Servicio de libro mayor no inyectado.");
-            return;
-        }
-        var report = ledgerService.verifyIntegrity("ALL");
-        lblLedgerIntegrity.setText(report.summary());
-        lblLedgerIntegrity.setStyle(report.verified()
-                ? "-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #15803d;"
-                : "-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #dc2626;");
     }
 
     private void refreshBiRiskPanel() {
@@ -499,39 +423,6 @@ public class ReportsView extends VBox {
         }
         if (fraudDetectionService != null) {
             fraudRows.setAll(fraudDetectionService.detectAnomalies(today));
-        }
-        verifyLedgerIntegrityNow();
-        if (telemetryService != null) {
-            var health = telemetryService.getHealthSnapshot();
-            lblTelemetrySummary.setText("Telemetría operativa (v" + health.appVersion() + ") — Eventos: "
-                    + health.totalEvents() + " | Errores: " + health.errorCount()
-                    + " | Seguridad: " + health.securityEventsCount()
-                    + " | Latencia promedio sync: " + health.avgSyncDurationMs() + " ms");
-        }
-        if (securityKriService != null) {
-            var kri = securityKriService.evaluate(today);
-            String badgeStyle = switch (kri.riskLevel()) {
-                case BAJO -> "-fx-background-color: #dcfce7; -fx-text-fill: #166534; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 10; -fx-background-radius: 12;";
-                case MEDIO -> "-fx-background-color: #fef3c7; -fx-text-fill: #92400e; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 10; -fx-background-radius: 12;";
-                case ALTO -> "-fx-background-color: #ffedd5; -fx-text-fill: #c2410c; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 10; -fx-background-radius: 12;";
-                case CRITICO -> "-fx-background-color: #fee2e2; -fx-text-fill: #b91c1c; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 10; -fx-background-radius: 12;";
-            };
-            lblKriBadge.setText("RIESGO " + kri.riskLevel().name());
-            lblKriBadge.setStyle(badgeStyle);
-
-            String extDesc = !kri.externalBackupConfigured()
-                    ? "No configurado"
-                    : (!kri.externalBackupAvailable()
-                            ? "Desconectado"
-                            : (kri.daysSinceExternalBackup() == null ? "Sin réplica" : "hace " + kri.daysSinceExternalBackup() + "d"));
-            String drillDesc = kri.daysSinceLastDrill() == null ? "Pendiente" : ("hace " + kri.daysSinceLastDrill() + "d");
-            lblKriMetrics.setText("Respaldos locales: " + kri.localBackupCount()
-                    + " | Respaldo 3-2-1: " + extDesc
-                    + " | Simulacro: " + drillDesc
-                    + " | 2FA Admins: " + kri.adminsWith2faCount() + "/" + kri.activeAdminsCount() + " (" + kri.admin2faCoveragePercent() + "%)"
-                    + " | Bloqueos fuerza bruta: " + kri.activeLockoutsCount()
-                    + " | Inactividad: " + (kri.inactivityTimeoutMinutes() <= 0 ? "Desactivada" : kri.inactivityTimeoutMinutes() + " min"));
-            lblKriRecommendations.setText("• " + String.join("\n• ", kri.recommendations()));
         }
     }
 

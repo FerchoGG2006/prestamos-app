@@ -48,7 +48,9 @@ export interface CloudSyncStatusSnapshot {
 }
 
 class CloudSyncEngine {
+  private static readonly STALE_SYNC_LOCK_MS = 30_000;
   private isSyncing = false;
+  private syncStartedAt = 0;
   private isAutoSyncInitialized = false;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private cursorTimer: ReturnType<typeof setInterval> | null = null;
@@ -719,12 +721,22 @@ class CloudSyncEngine {
    * soportando Servidor LAN (192.168.1.10:8765) y Nube Multi-Tenant (Supabase) sin pérdida de datos.
    */
   public async syncBidirectional(customServerUrl?: string): Promise<boolean> {
-    if (this.isSyncing) return false;
+    if (this.isSyncing) {
+      if (this.syncStartedAt > 0 && Date.now() - this.syncStartedAt > CloudSyncEngine.STALE_SYNC_LOCK_MS) {
+        console.warn('[CloudSyncEngine] Liberando bloqueo de sincronización colgado (>30s)');
+        this.isSyncing = false;
+        this.syncStartedAt = 0;
+      } else {
+        return false;
+      }
+    }
     this.isSyncing = true;
+    this.syncStartedAt = Date.now();
     this.lastSyncStatus = 'SYNCING';
     this.lastSyncMessage = 'Sincronizando oficina y rutas...';
     this.emitStatusChange();
 
+    try {
     let cfg = localStore.getOfficeConfig();
     const targetUrl = (
       customServerUrl !== undefined
@@ -808,47 +820,53 @@ class CloudSyncEngine {
             if (includePolicies && officeUpserted) {
               await localStore.clearSettingsLocalDirty(cfg.settingsUpdatedAt);
             }
-            // Nunca re-subir rutas fantasma vacías ni resucitar rutas ya eliminadas en el servidor
-            const allLocalUsers = localStore.getUsers();
-            const allLocalRoutes = localStore.getRoutes();
-            const validRealUserIds = new Set(
-              allLocalUsers
-                .filter((u) => Boolean((u.username || '').trim()) && Boolean((u.password || '').trim()))
-                .map((u) => u.id)
-            );
-            const usedRouteIds = new Set<string>([
-              ...localStore.getCustomers().map((c) => c.routeId).filter(Boolean),
-              ...localStore.getLoans().map((l) => l.routeId).filter(Boolean),
-            ]);
-            const remoteRouteIdsList = await supabaseSyncService.fetchOfficeRouteIds(immutableOfficeId);
-            const remoteRouteIdsSet =
-              remoteRouteIdsList && remoteRouteIdsList.length > 0
-                ? new Set(remoteRouteIdsList)
-                : null;
+            // Solo ADMIN / SUPER_ADMIN tienen permiso RLS de escritura sobre public.users y public.routes.
+            // Cobradores y Supervisores deben omitir syncUsersAndRoutes y subir directamente cobros, liquidaciones y caja.
+            const isOfficeAdmin = ['ADMIN', 'SUPER_ADMIN'].includes(this.activeUserRole);
+            let usersRoutesResult: { ok: boolean; error?: string } = { ok: true };
+            if (isOfficeAdmin) {
+              // Nunca re-subir rutas fantasma vacías ni resucitar rutas ya eliminadas en el servidor
+              const allLocalUsers = localStore.getUsers();
+              const allLocalRoutes = localStore.getRoutes();
+              const validRealUserIds = new Set(
+                allLocalUsers
+                  .filter((u) => Boolean((u.username || '').trim()) && Boolean((u.password || '').trim()))
+                  .map((u) => u.id)
+              );
+              const usedRouteIds = new Set<string>([
+                ...localStore.getCustomers().map((c) => c.routeId).filter(Boolean),
+                ...localStore.getLoans().map((l) => l.routeId).filter(Boolean),
+              ]);
+              const remoteRouteIdsList = await supabaseSyncService.fetchOfficeRouteIds(immutableOfficeId);
+              const remoteRouteIdsSet =
+                remoteRouteIdsList && remoteRouteIdsList.length > 0
+                  ? new Set(remoteRouteIdsList)
+                  : null;
 
-            const filteredRoutes = remoteRouteIdsSet
-              ? allLocalRoutes.filter(
-                  (r) => remoteRouteIdsSet.has(r.id) || usedRouteIds.has(r.id)
-                )
-              : allLocalRoutes.length > 1
+              const filteredRoutes = remoteRouteIdsSet
                 ? allLocalRoutes.filter(
-                    (r) =>
-                      (Boolean((r.collectorId || '').trim()) && validRealUserIds.has(r.collectorId)) ||
-                      usedRouteIds.has(r.id)
+                    (r) => remoteRouteIdsSet.has(r.id) || usedRouteIds.has(r.id)
                   )
-                : allLocalRoutes;
-            const routesToPush =
-              remoteRouteIdsSet
-                ? filteredRoutes
-                : filteredRoutes.length > 0
-                  ? filteredRoutes
+                : allLocalRoutes.length > 1
+                  ? allLocalRoutes.filter(
+                      (r) =>
+                        (Boolean((r.collectorId || '').trim()) && validRealUserIds.has(r.collectorId)) ||
+                        usedRouteIds.has(r.id)
+                    )
                   : allLocalRoutes;
+              const routesToPush =
+                remoteRouteIdsSet
+                  ? filteredRoutes
+                  : filteredRoutes.length > 0
+                    ? filteredRoutes
+                    : allLocalRoutes;
 
-            const usersRoutesResult = await supabaseSyncService.syncUsersAndRoutes(
-              immutableOfficeId,
-              allLocalUsers,
-              routesToPush
-            );
+              usersRoutesResult = await supabaseSyncService.syncUsersAndRoutes(
+                immutableOfficeId,
+                allLocalUsers,
+                routesToPush
+              );
+            }
 
             if (!usersRoutesResult.ok) {
               cloudErrorMessage =
@@ -912,6 +930,7 @@ class CloudSyncEngine {
       })})`;
       await localStore.updateOfficeConfig({ lastSyncedAt: nowIso });
       this.isSyncing = false;
+      this.syncStartedAt = 0;
       this.emitStatusChange();
       if (this.pendingRealtimeSync) {
         this.pendingRealtimeSync = false;
@@ -933,12 +952,17 @@ class CloudSyncEngine {
     }
 
     this.isSyncing = false;
+    this.syncStartedAt = 0;
     this.emitStatusChange();
     if (this.pendingRealtimeSync) {
       this.pendingRealtimeSync = false;
       this.scheduleRealtimeSync(1500);
     }
     return anySyncSuccessful;
+    } finally {
+      this.isSyncing = false;
+      this.syncStartedAt = 0;
+    }
   }
 }
 

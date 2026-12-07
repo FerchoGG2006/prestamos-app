@@ -86,13 +86,14 @@ public class SettlementManagementView extends VBox {
     private final TextField txtPayrollAmount = new TextField("0");
     private final ComboBox<String> cmbPayrollReason = new ComboBox<>();
     private final VBox payrollBox = new VBox(8);
+    private TitledPane tpPayroll;
 
     private final TextField txtJustification = new TextField();
     private final Button btnCloseSettlement = new Button("Cerrar y Liquidar Jornada");
     private final Label lblStatusBadge = new Label("JORNADA ABIERTA");
     private final Label lblFeedback = new Label();
 
-    // Calculadora y Desglose Rápido de Billetes y Monedas
+    // Calculadora y Desglose Rápido de Billetes y Monedas (plegable, cerrada por defecto)
     private final TextField txtDenom100k = new TextField();
     private final TextField txtDenom50k = new TextField();
     private final TextField txtDenom20k = new TextField();
@@ -104,6 +105,7 @@ public class SettlementManagementView extends VBox {
     private final Label lblDenomCoinsTotal = new Label("Monedas: $ 0");
     private final Label lblDenomGrandTotal = new Label("Total Contado: $ 0");
     private final VBox denominationPanel = new VBox(10);
+    private TitledPane tpDenomination;
 
     private DaySettlementSummary currentSummary;
     private final ObservableList<CashMovementEntity> routeExpensesObservable = FXCollections.observableArrayList();
@@ -111,6 +113,8 @@ public class SettlementManagementView extends VBox {
 
     private final ObservableList<DailySettlementEntity> historyList = FXCollections.observableArrayList();
     private final TableView<DailySettlementEntity> historyTable = new TableView<>();
+    private Tab tabExpenses;
+    private Tab tabHistory;
 
     private final VBox scrollableContent = new VBox(18);
     private Runnable onDataChanged;
@@ -164,8 +168,7 @@ public class SettlementManagementView extends VBox {
 
         buildMetrics();
         buildSettlementCard();
-        buildExpensesCard();
-        buildHistoryTableCard();
+        buildSecondaryDetailsTabs();
 
         getChildren().add(scrollPane);
     }
@@ -379,6 +382,16 @@ public class SettlementManagementView extends VBox {
         buildDispositionPanel();
         buildPayrollPanel();
 
+        tpDenomination = new TitledPane("Conteo de billetes y monedas (opcional)", denominationPanel);
+        tpDenomination.setExpanded(false);
+        tpDenomination.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+
+        tpPayroll = new TitledPane("Descuento a nómina por faltante (opcional)", payrollBox);
+        tpPayroll.setExpanded(false);
+        tpPayroll.setVisible(false);
+        tpPayroll.setManaged(false);
+        tpPayroll.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+
         lblFeedback.setWrapText(true);
         lblFeedback.setVisible(false);
         lblFeedback.setManaged(false);
@@ -402,7 +415,7 @@ public class SettlementManagementView extends VBox {
 
         actionBox.getChildren().addAll(btnCopyWhatsAppReport, btnSendWhatsAppReport, btnCloseSettlement);
 
-        card.getChildren().addAll(cardHeader, grid, dispositionBox, denominationPanel, payrollBox, lblFeedback, actionBox);
+        card.getChildren().addAll(cardHeader, grid, dispositionBox, tpDenomination, tpPayroll, lblFeedback, actionBox);
         scrollableContent.getChildren().add(card);
     }
 
@@ -654,11 +667,14 @@ public class SettlementManagementView extends VBox {
     }
 
     private void buildPayrollPanel() {
-        payrollBox.setStyle("-fx-background-color: #fffbeb; -fx-padding: 14; -fx-background-radius: 8; -fx-border-color: #fde68a; -fx-border-radius: 8;");
-        payrollBox.setVisible(false);
-        payrollBox.setManaged(false);
+        payrollBox.setStyle("-fx-background-color: #fffbeb; -fx-padding: 12; -fx-background-radius: 8; -fx-border-color: #fde68a; -fx-border-radius: 8;");
+        payrollBox.setVisible(true);
+        payrollBox.setManaged(true);
 
+        chkPayrollDeduction.setSelected(false);
         chkPayrollDeduction.setStyle("-fx-text-fill: #92400e; -fx-font-weight: bold; -fx-font-size: 12px;");
+        txtPayrollAmount.setDisable(true);
+        cmbPayrollReason.setDisable(true);
         chkPayrollDeduction.selectedProperty().addListener((obs, old, isSelected) -> {
             txtPayrollAmount.setDisable(!isSelected);
             cmbPayrollReason.setDisable(!isSelected);
@@ -697,11 +713,26 @@ public class SettlementManagementView extends VBox {
         payrollBox.getChildren().addAll(chkPayrollDeduction, inputs, help);
     }
 
+    private void buildSecondaryDetailsTabs() {
+        VBox wrapper = new VBox();
+        wrapper.getStyleClass().add("table-card");
+        wrapper.setPadding(new Insets(10, 12, 12, 12));
+
+        TabPane tabs = new TabPane();
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+
+        tabExpenses = new Tab("Gastos Operativos del Día (0)", buildExpensesCard());
+        tabHistory = new Tab("Historial de Liquidaciones Cerradas (0)", buildHistoryTableCard());
+        tabs.getTabs().addAll(tabExpenses, tabHistory);
+
+        wrapper.getChildren().add(tabs);
+        scrollableContent.getChildren().add(wrapper);
+    }
+
     @SuppressWarnings("unchecked")
-    private void buildExpensesCard() {
+    private VBox buildExpensesCard() {
         VBox card = new VBox(10);
-        card.getStyleClass().add("table-card");
-        card.setPadding(new Insets(16));
+        card.setPadding(new Insets(12, 4, 4, 4));
 
         HBox header = new HBox(12);
         header.setAlignment(Pos.CENTER_LEFT);
@@ -747,13 +778,13 @@ public class SettlementManagementView extends VBox {
         expensesTable.setItems(routeExpensesObservable);
 
         card.getChildren().addAll(header, expensesTable);
-        scrollableContent.getChildren().add(card);
+        return card;
     }
 
     @SuppressWarnings("unchecked")
-    private void buildHistoryTableCard() {
-        VBox tableCard = new VBox();
-        tableCard.getStyleClass().add("table-card");
+    private VBox buildHistoryTableCard() {
+        VBox tableCard = new VBox(8);
+        tableCard.setPadding(new Insets(12, 4, 4, 4));
         VBox.setVgrow(tableCard, Priority.ALWAYS);
 
         HBox titleBox = new HBox(12);
@@ -841,7 +872,7 @@ public class SettlementManagementView extends VBox {
         historyTable.setItems(historyList);
 
         tableCard.getChildren().addAll(titleBox, historyTable);
-        scrollableContent.getChildren().add(tableCard);
+        return tableCard;
     }
 
     private void loadCollectors() {
@@ -1035,6 +1066,9 @@ public class SettlementManagementView extends VBox {
         updateCashReconciliationLabels(currentSummary);
 
         routeExpensesObservable.setAll(currentSummary.routeExpensesList());
+        if (tabExpenses != null) {
+            tabExpenses.setText("Gastos Operativos del Día (" + routeExpensesObservable.size() + ")");
+        }
 
         if (currentSummary.isClosed()) {
             lblStatusBadge.setText("LIQUIDADA / CERRADA");
@@ -1046,8 +1080,16 @@ public class SettlementManagementView extends VBox {
             txtJustification.setDisable(true);
             btnCloseSettlement.setDisable(true);
             denominationPanel.setDisable(true);
-            payrollBox.setVisible(false);
-            payrollBox.setManaged(false);
+            if (tpDenomination != null) {
+                tpDenomination.setDisable(true);
+                tpDenomination.setExpanded(false);
+            }
+            if (tpPayroll != null) {
+                tpPayroll.setVisible(false);
+                tpPayroll.setManaged(false);
+                tpPayroll.setExpanded(false);
+            }
+            chkPayrollDeduction.setSelected(false);
 
             if (currentSummary.settlement() != null) {
                 txtDelivered.setText(currentSummary.settlement().getActualCollection().toPlainString());
@@ -1067,6 +1109,13 @@ public class SettlementManagementView extends VBox {
             txtJustification.clear();
             btnCloseSettlement.setDisable(false);
             denominationPanel.setDisable(false);
+            if (tpDenomination != null) {
+                tpDenomination.setDisable(false);
+                tpDenomination.setExpanded(false);
+            }
+            chkPayrollDeduction.setSelected(false);
+            txtPayrollAmount.setDisable(true);
+            cmbPayrollReason.setDisable(true);
             txtDenom100k.clear();
             txtDenom50k.clear();
             txtDenom20k.clear();
@@ -1088,6 +1137,9 @@ public class SettlementManagementView extends VBox {
                 .sorted(Comparator.comparing(DailySettlementEntity::getSettledAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
         historyList.setAll(history);
+        if (tabHistory != null) {
+            tabHistory.setText("Historial de Liquidaciones Cerradas (" + historyList.size() + ")");
+        }
     }
 
     private void setExpenseButtonsDisabled(boolean disabled) {
@@ -1120,29 +1172,35 @@ public class SettlementManagementView extends VBox {
             lblDifference.setText("$ 0 (CUADRADO EXACTO)");
             lblDifference.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #059669;");
             txtJustification.setPromptText("Observaciones o notas de auditoría del cierre...");
-            if (!closed) {
-                payrollBox.setVisible(false);
-                payrollBox.setManaged(false);
+            if (!closed && tpPayroll != null) {
+                tpPayroll.setVisible(false);
+                tpPayroll.setManaged(false);
+                tpPayroll.setExpanded(false);
+                chkPayrollDeduction.setSelected(false);
             }
         } else if (diff.compareTo(BigDecimal.ZERO) > 0) {
             lblDifference.setText("+ " + CURRENCY.format(diff) + "  (SOBRANTE)");
             lblDifference.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #2563eb;");
             txtJustification.setPromptText("Observaciones obligatorias para justificar el descuadre *");
-            if (!closed) {
-                payrollBox.setVisible(false);
-                payrollBox.setManaged(false);
+            if (!closed && tpPayroll != null) {
+                tpPayroll.setVisible(false);
+                tpPayroll.setManaged(false);
+                tpPayroll.setExpanded(false);
+                chkPayrollDeduction.setSelected(false);
             }
         } else {
             BigDecimal faltante = diff.abs();
             lblDifference.setText("- " + CURRENCY.format(faltante) + " (FALTANTE / DESCUADRE)");
             lblDifference.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #dc2626;");
             txtJustification.setPromptText("Observaciones obligatorias para justificar el descuadre *");
-            if (!closed) {
-                boolean wasHidden = !payrollBox.isVisible();
-                payrollBox.setVisible(true);
-                payrollBox.setManaged(true);
+            if (!closed && tpPayroll != null) {
+                boolean wasHidden = !tpPayroll.isVisible();
+                tpPayroll.setText("Descuento a nómina por faltante (" + CURRENCY.format(faltante) + ") — opcional, clic para desplegar");
+                tpPayroll.setVisible(true);
+                tpPayroll.setManaged(true);
                 if (wasHidden) {
-                    chkPayrollDeduction.setSelected(true);
+                    tpPayroll.setExpanded(false);
+                    chkPayrollDeduction.setSelected(false);
                     txtPayrollAmount.setText(faltante.toPlainString());
                 }
             }
@@ -1207,7 +1265,7 @@ public class SettlementManagementView extends VBox {
             BigDecimal payrollAmount = BigDecimal.ZERO;
             String payrollReason = null;
 
-            if (chkPayrollDeduction.isSelected() && payrollBox.isVisible()) {
+            if (chkPayrollDeduction.isSelected() && tpPayroll != null && tpPayroll.isVisible()) {
                 try {
                     payrollAmount = CurrencyInputUtil.parseAmount(txtPayrollAmount.getText());
                 } catch (Exception parseEx) {

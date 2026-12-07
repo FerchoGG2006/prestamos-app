@@ -1258,7 +1258,228 @@ export const cloudSyncSafetyTests = (async () => {
     assert.equal(parityMetrics.activeCapitalInStreet, 296000, 'Cartera en Calle debe ser $296.000');
     assert.equal(parityMetrics.totalAdministrativeCapital, 360000, 'Administrativo = Cartera ($296.000) + Base ($64.000) = $360.000 exactos');
 
-    console.log('PASS cloud-sync-safety.test.ts (73/73 assertions)');
+    // 15. Regresión Bugfix mobile-settlement-sync-immutable-trigger:
+    // pushFullPortfolio debe enviar daily_settlements con ignoreDuplicates: true, tolerar 42501 IMMUTABLE_SETTLEMENT_VIOLATION
+    // en filas históricas ya selladas y SIEMPRE continuar subiendo liquidaciones nuevas, cash_movements y financial_events.
+    {
+      const prevClient = (supabaseSyncService as any).client;
+      const calls: Array<{ table: string; opts: any; count: number }> = [];
+      let settlementBatchAttempt = 0;
+      const insertedSettlementIds: string[] = [];
+      const insertedCashIds: string[] = [];
+      (supabaseSyncService as any).client = {
+        from: (table: string) => ({
+          upsert: async (rows: any, opts?: any) => {
+            const list = Array.isArray(rows) ? rows : [rows];
+            calls.push({ table, opts, count: list.length });
+            if (table === 'daily_settlements') {
+              settlementBatchAttempt += 1;
+              if (Array.isArray(rows) && settlementBatchAttempt === 1) {
+                return {
+                  error: {
+                    code: '42501',
+                    message: 'IMMUTABLE_SETTLEMENT_VIOLATION: Las liquidaciones diarias cerradas son inmutables.',
+                  },
+                };
+              }
+              for (const r of list) {
+                if (r.id === 'set-old-settled') {
+                  return {
+                    error: {
+                      code: '42501',
+                      message: 'IMMUTABLE_SETTLEMENT_VIOLATION: Las liquidaciones diarias cerradas son inmutables.',
+                    },
+                  };
+                }
+                insertedSettlementIds.push(r.id);
+              }
+            }
+            if (table === 'cash_movements') {
+              for (const r of list) insertedCashIds.push(r.id);
+            }
+            return { error: null };
+          },
+        }),
+      };
+      try {
+        const res = await origPush('off-bugfix-set', {
+          customers: [],
+          loans: [],
+          installments: [],
+          payments: [],
+          renewals: [],
+          settlements: [
+            {
+              id: 'set-old-settled',
+              sessionId: 'ses-2026-11-30',
+              date: '2026-11-30',
+              routeId: 'route-1',
+              collectorId: 'usr-col-1',
+              plenoCollection: 402000,
+              expectedCollection: 674000,
+              actualCollection: 402000,
+              pendingCollection: 272000,
+              salidasCount: 0,
+              salidasCapitalPlaced: 0,
+              salidasRefinancedBalance: 0,
+              salidasNetCashDisbursed: 0,
+              newLoansCount: 0,
+              newLoansCapitalPlaced: 0,
+              renewalsCount: 0,
+              renewalsCapitalPlaced: 0,
+              actualCashDisbursedTotal: 0,
+              recoveredDelinquency: 0,
+              collectedCash: 402000,
+              collectedTransfers: 0,
+              cashHandedOver: 402000,
+              cashDifference: 0,
+              status: 'SETTLED',
+              settledAt: '2026-12-01T23:38:28.362Z',
+            },
+            {
+              id: 'set-new-2026-12-03',
+              sessionId: 'ses-2026-12-03',
+              date: '2026-12-03',
+              routeId: 'route-1',
+              collectorId: 'usr-col-1',
+              plenoCollection: 37000,
+              expectedCollection: 50000,
+              actualCollection: 37000,
+              pendingCollection: 13000,
+              salidasCount: 0,
+              salidasCapitalPlaced: 0,
+              salidasRefinancedBalance: 0,
+              salidasNetCashDisbursed: 0,
+              newLoansCount: 0,
+              newLoansCapitalPlaced: 0,
+              renewalsCount: 0,
+              renewalsCapitalPlaced: 0,
+              actualCashDisbursedTotal: 0,
+              recoveredDelinquency: 0,
+              collectedCash: 37000,
+              collectedTransfers: 0,
+              cashHandedOver: 37000,
+              cashDifference: 0,
+              status: 'SETTLED',
+              settledAt: '2026-12-05T23:45:00.000Z',
+            },
+          ],
+          cashMovements: [
+            {
+              id: 'cm-after-set-2026-12-03',
+              routeId: 'route-1',
+              collectorId: 'usr-col-1',
+              sessionId: 'ses-2026-12-03',
+              type: 'INCOME',
+              category: 'COLLECTION',
+              amount: 37000,
+              description: 'Cobros sábado',
+              createdAt: '2026-12-03T18:00:00',
+            },
+          ],
+        });
+        assert.equal(res.ok, true, `pushFullPortfolio debe completar sin abortar ante 42501 histórico: ${res.error || ''}`);
+        const firstSetCall = calls.find((c) => c.table === 'daily_settlements');
+        assert.equal(firstSetCall?.opts?.onConflict, 'id', 'daily_settlements debe usar onConflict: id');
+        assert.equal(firstSetCall?.opts?.ignoreDuplicates, true, 'daily_settlements debe usar ignoreDuplicates: true');
+        assert.equal(insertedSettlementIds.includes('set-new-2026-12-03'), true, 'La liquidación nueva del sábado debe subirse a Supabase');
+        assert.equal(insertedCashIds.includes('cm-after-set-2026-12-03'), true, 'cash_movements debe ejecutarse tras daily_settlements sin abortarse');
+      } finally {
+        (supabaseSyncService as any).client = prevClient;
+      }
+    }
+
+    // 16. Regresión Cobrador/Supervisor RLS: un COBRADOR NO debe llamar syncUsersAndRoutes (bloqueado por RLS admin),
+    // debe subir directamente sus cobros/liquidaciones/caja con pushFullPortfolio.
+    {
+      let calledSyncUsersRoutes = false;
+      let calledPushForCollector = false;
+      supabaseSyncService.isConnected = () => true;
+      supabaseSyncService.setSessionToken = () => {};
+      supabaseSyncService.checkOfficeLicense = async () => ({ active: true, status: 'ACTIVE', expiresAt: null, sessionInvalid: false });
+      supabaseSyncService.upsertOffice = async () => true;
+      supabaseSyncService.syncUsersAndRoutes = async () => {
+        calledSyncUsersRoutes = true;
+        return { ok: false, sessionExpired: true, error: 'RLS admin only' };
+      };
+      supabaseSyncService.pushFullPortfolio = async () => {
+        calledPushForCollector = true;
+        return { ok: true };
+      };
+      supabaseSyncService.pullFullPortfolio = async () => null;
+      await localStore.updateOfficeConfig({
+        officeId: 'off-col-sync',
+        cloudSessionToken: 'tok-col-valid',
+      });
+      cloudSyncEngine.setActiveUserRole('COBRADOR');
+      const okCol = await cloudSyncEngine.syncBidirectional('');
+      assert.equal(okCol, true, 'COBRADOR debe sincronizar sin tocar users/routes');
+      assert.equal(calledSyncUsersRoutes, false, 'COBRADOR nunca debe invocar syncUsersAndRoutes');
+      assert.equal(calledPushForCollector, true, 'COBRADOR debe ejecutar pushFullPortfolio');
+      cloudSyncEngine.setActiveUserRole('ADMIN');
+    }
+
+    // 17. Regresión bloqueo isSyncing colgado (>30s en iOS Safari background): debe auto-liberarse y sincronizar
+    {
+      supabaseSyncService.syncUsersAndRoutes = async () => ({ ok: true });
+      (cloudSyncEngine as any).isSyncing = true;
+      (cloudSyncEngine as any).syncStartedAt = Date.now() - 45_000;
+      const recovered = await cloudSyncEngine.syncBidirectional('');
+      assert.equal(recovered, true, 'Bloqueo isSyncing colgado (>30s) debe auto-liberarse');
+      assert.equal((cloudSyncEngine as any).isSyncing, false, 'isSyncing debe quedar en false al finalizar');
+    }
+
+    // 18. Regresión public.offices RLS UPDATE-only: upsertOffice debe usar .update().eq() cuando la oficina ya existe
+    {
+      const prevClient = (supabaseSyncService as any).client;
+      let usedUpdateEq = false;
+      let usedUpsert = false;
+      (supabaseSyncService as any).client = {
+        from: (table: string) => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'off-upd-only',
+                  company_name: 'Inversiones FBV',
+                  settings: { paperworkFeeEnabled: false },
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: () => ({
+            eq: async () => {
+              if (table === 'offices') usedUpdateEq = true;
+              return { error: null };
+            },
+          }),
+          upsert: async () => {
+            if (table === 'offices') usedUpsert = true;
+            return { error: { code: '42501', message: 'RLS blocks INSERT on offices' } };
+          },
+        }),
+      };
+      try {
+        const updatedOk = await origUpsertOffice(
+          'off-upd-only',
+          {
+            ...localStore.getOfficeConfig(),
+            paperworkFeeEnabled: true,
+            activeOperatingDateByRoute: { 'route-1': '2026-12-07' },
+          },
+          undefined,
+          { includePolicies: true }
+        );
+        assert.equal(updatedOk, true, 'upsertOffice debe actualizar oficina existente usando UPDATE');
+        assert.equal(usedUpdateEq, true, 'upsertOffice debe usar .update().eq() sobre public.offices');
+        assert.equal(usedUpsert, false, 'upsertOffice NO debe usar .upsert() sobre una oficina existente');
+      } finally {
+        (supabaseSyncService as any).client = prevClient;
+      }
+    }
+
+    console.log('PASS cloud-sync-safety.test.ts (86/86 assertions)');
   } finally {
     restoreMocks();
   }

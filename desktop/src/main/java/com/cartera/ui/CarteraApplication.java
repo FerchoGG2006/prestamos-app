@@ -303,35 +303,44 @@ public final class CarteraApplication extends Application {
 
         reportsView = new ReportsView(loanRepository, installmentRepository, paymentRepository, customerRepository, auditLogRepository, excelReportExporter, stage);
         reportsView.setAppUserRepository(userRepository);
-        reportsView.setFintechServices(
+        reportsView.setBusinessAnalyticsServices(
                 context.getBean(com.cartera.analytics.application.PortfolioAnalyticsService.class),
                 context.getBean(com.cartera.analytics.application.FraudDetectionService.class),
-                context.getBean(com.cartera.ledger.application.ImmutableLedgerService.class),
-                context.getBean(com.cartera.ledger.application.DoubleEntryAccountingService.class),
-                context.getBean(com.cartera.infrastructure.telemetry.DesktopTelemetryService.class)
-        );
-        reportsView.setCyberResilienceServices(
-                context.getBean(com.cartera.analytics.application.SecurityKriService.class),
-                context.getBean(com.cartera.infrastructure.security.ForensicEvidenceService.class)
+                context.getBean(com.cartera.ledger.application.DoubleEntryAccountingService.class)
         );
         configurationView = new ConfigurationView(settingRepository, userRepository, auditLogRepository, routeRepository, databaseBackupService, stage);
         configurationView.setAuthService(authService);
-        configurationView.setUpdateChecker(desktopUpdateChecker);
-        configurationView.setOtaService(desktopOtaService, this::performOtaRestart);
-        configurationView.setRecoveryService(context.getBean(com.cartera.infrastructure.backup.OfficeRecoveryService.class));
-        configurationView.setIncidentContainmentService(context.getBean(com.cartera.infrastructure.security.IncidentContainmentService.class));
-        configurationView.setOnInactivityPolicyChanged(this::reloadInactivityTimeoutMinutes);
         this.settingRepositoryRef = settingRepository;
         this.auditLogRepositoryRef = auditLogRepository;
         reloadInactivityTimeoutMinutes();
         var licensingService = context.getBean(com.cartera.infrastructure.licensing.OfficeLicensingService.class);
         this.officeLicensingService = licensingService;
-        configurationView.setOfficeLicensingService(licensingService);
         configurationView.setOnRoutesChanged(() -> {
             reloadGlobalRoutes();
             triggerImmediateCloudPush();
         });
         configurationView.setOnSettingsChanged(this::triggerImmediateCloudPush);
+
+        this.creatorSupportServices = new com.cartera.ui.views.CreatorSupportServices(
+                databaseBackupService,
+                context.getBean(com.cartera.infrastructure.backup.OfficeRecoveryService.class),
+                desktopUpdateChecker,
+                desktopOtaService,
+                this::performOtaRestart,
+                authService,
+                settingRepository,
+                userRepository,
+                context.getBean(com.cartera.infrastructure.security.IncidentContainmentService.class),
+                context.getBean(com.cartera.analytics.application.SecurityKriService.class),
+                context.getBean(com.cartera.infrastructure.security.ForensicEvidenceService.class),
+                context.getBean(com.cartera.ledger.application.ImmutableLedgerService.class),
+                context.getBean(com.cartera.infrastructure.telemetry.DesktopTelemetryService.class),
+                this::reloadInactivityTimeoutMinutes,
+                () -> {
+                    if (configurationView != null) safeRun(configurationView::refreshUsers);
+                    triggerImmediateCloudPush();
+                }
+        );
 
         mainContainer = new BorderPane();
         mainContainer.setStyle("-fx-background-color: #F6F4EE;");
@@ -344,7 +353,7 @@ public final class CarteraApplication extends Application {
         desktopCloudSyncService = context.getBean(com.cartera.sync.application.DesktopCloudSyncService.class);
         loginView.setCloudSyncService(desktopCloudSyncService);
         loginView.setOfficeLicensingService(licensingService);
-        configurationView.setVendorOfficeSwitcher(desktopCloudSyncService, this::switchActiveOfficeSession);
+        loginView.setCreatorSupportServices(creatorSupportServices);
 
         appRoot = new StackPane();
         appRoot.setStyle("-fx-background-color: #F6F4EE;");
@@ -358,6 +367,14 @@ public final class CarteraApplication extends Application {
         scene.getStylesheets().add(getClass().getResource("/ui/theme.css").toExternalForm());
         scene.addEventFilter(javafx.scene.input.MouseEvent.ANY, e -> lastUserActivity.set(java.time.Instant.now()));
         scene.addEventFilter(javafx.scene.input.KeyEvent.ANY, e -> lastUserActivity.set(java.time.Instant.now()));
+        scene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, e -> {
+            if (e.isControlDown() && e.isShiftDown() && e.getCode() == javafx.scene.input.KeyCode.K) {
+                if (loginView == null || loginView.getParent() == null) {
+                    e.consume();
+                    openMasterVendorPanel();
+                }
+            }
+        });
 
         stage.setTitle("Sistema de Cartera y Cobros " + AppVersion.shortTag());
         try {
@@ -377,6 +394,7 @@ public final class CarteraApplication extends Application {
 
     private VBox navContainer;
     private com.cartera.sync.application.DesktopCloudSyncService desktopCloudSyncService;
+    private com.cartera.ui.views.CreatorSupportServices creatorSupportServices;
     private java.util.concurrent.ScheduledExecutorService silentSyncExecutor;
     private java.util.concurrent.ScheduledExecutorService inactivityExecutor;
     private final java.util.concurrent.atomic.AtomicReference<java.time.Instant> lastUserActivity =
@@ -583,7 +601,8 @@ public final class CarteraApplication extends Application {
                 primaryStage,
                 officeLicensingService,
                 desktopCloudSyncService,
-                this::switchActiveOfficeSession
+                this::switchActiveOfficeSession,
+                creatorSupportServices
         ).show();
         refreshActiveOfficeChrome();
     }
