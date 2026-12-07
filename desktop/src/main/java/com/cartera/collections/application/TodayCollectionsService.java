@@ -289,6 +289,46 @@ public class TodayCollectionsService {
                     loanId, loanTotal, loanBalance, installmentId, installmentNumber, installmentAmount,
                     installmentPending, statusText, isPaidToday, overdueTotal, frequency, "", 0);
         }
+
+        public CollectionItem withOrderIndex(int newOrderIndex) {
+            return new CollectionItem(
+                    customerId, fullName, documentNumber, phone, address, neighborhood, businessName,
+                    loanId, loanTotal, loanBalance, installmentId, installmentNumber, installmentAmount,
+                    installmentPending, statusText, isPaidToday, overdueTotal, frequency, routeId, newOrderIndex
+            );
+        }
+    }
+
+    /**
+     * Reubica un cliente desde su posición actual directamente a una posición 1-based (ej. del último al #5),
+     * manteniendo el orden relativo del resto de clientes.
+     */
+    public static List<String> reorderCustomerIdsToPosition(
+            List<String> orderedIds,
+            String customerId,
+            int targetOneBasedPosition
+    ) {
+        if (orderedIds == null || orderedIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String id : orderedIds) {
+            if (id != null && !id.isBlank() && seen.add(id)) {
+                result.add(id);
+            }
+        }
+        int currentIdx = result.indexOf(customerId);
+        if (currentIdx < 0) {
+            return result;
+        }
+        int clampedTarget = Math.max(0, Math.min(result.size() - 1, targetOneBasedPosition - 1));
+        if (currentIdx == clampedTarget) {
+            return result;
+        }
+        String moved = result.remove(currentIdx);
+        result.add(clampedTarget, moved);
+        return result;
     }
 
     public static String normalizeRouteId(String routeId) {

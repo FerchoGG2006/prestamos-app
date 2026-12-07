@@ -22,7 +22,15 @@ import {
   NonPaymentVisit,
   Payment,
   OfficeCompanyConfig,
+  UserRole,
 } from '../../../core/domain/types';
+import {
+  canRolePrintRouteSheet,
+  moveItemToPosition,
+  openOrShareRouteSheetPdf,
+  RouteSheetSection,
+  RouteSheetStop,
+} from '../../../core/utils/route-sheet-pdf';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCOP, getFrequencyLabel, getInitials } from '../../../core/config/business-rules';
 import { calculateDelinquencyMetrics } from '../../../core/domain/calculator';
@@ -71,6 +79,7 @@ import {
   Calendar,
   Users,
   Receipt,
+  Printer,
 } from 'lucide-react-native';
 
 export type FilterType = 'TODOS' | 'COBRAR_HOY' | 'MORA' | 'AL_DIA' | 'PAGADOS' | 'PROMESAS';
@@ -95,6 +104,7 @@ interface TodayCollectionsViewProps {
   onPromiseCustomer?: (customer: Customer, loan: Loan) => void;
   onRenewCustomer?: (customer: Customer, loan: Loan) => void;
   isAdminMode?: boolean;
+  currentUserRole?: UserRole;
   currentUserId?: string;
   officeConfig?: OfficeCompanyConfig;
   viewMode?: 'DASHBOARD' | 'ROUTE';
@@ -155,6 +165,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   onPromiseCustomer,
   onRenewCustomer,
   isAdminMode = false,
+  currentUserRole,
   currentUserId,
   officeConfig: officeConfigProp,
   viewMode = 'ROUTE',
@@ -246,6 +257,14 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   const canCreateLoans = isAdminMode || officeConfig.allowRouteNewLoans !== false;
   const canRecordExpenses = isAdminMode || officeConfig.allowCollectorExpenses !== false;
   const canReorderRoute = isAdminMode || officeConfig.allowRouteReorder === true;
+  // Restricción estricta Spec 024: imprimir Hoja de Ruta PDF en Móvil es EXCLUSIVO del rol Administrador
+  const canPrintRouteSheet = canRolePrintRouteSheet(isAdminMode, currentUserRole);
+  const [isPrintingRoutePdf, setIsPrintingRoutePdf] = useState(false);
+  const [movePositionTarget, setMovePositionTarget] = useState<{
+    customer: Customer;
+    fromIndex: number;
+  } | null>(null);
+  const [movePositionInput, setMovePositionInput] = useState('');
 
   useEffect(() => {
     safeStorage.getItem(privacyStorageKey).then((val) => {
@@ -309,6 +328,25 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
     updated[index + 1] = updated[index];
     updated[index] = temp;
     setEditingCustomers(updated);
+  };
+
+  const handleOpenMovePositionModal = (customer: Customer, fromIndex: number) => {
+    setMovePositionTarget({ customer, fromIndex });
+    setMovePositionInput(String(fromIndex + 1));
+  };
+
+  const handleConfirmMovePosition = () => {
+    if (!movePositionTarget) return;
+    const total = editingCustomers.length;
+    const parsed = parseInt(movePositionInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > total) {
+      Alert.alert('Posición inválida', `Ingrese un número entre 1 y ${total}.`);
+      return;
+    }
+    const reordered = moveItemToPosition(editingCustomers, movePositionTarget.fromIndex, parsed);
+    setEditingCustomers(reordered);
+    setMovePositionTarget(null);
+    setMovePositionInput('');
   };
 
   const handleCycleFrequency = () => {
@@ -623,6 +661,134 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
       onSelectCustomerToPay(firstPendingItem.customer, firstPendingItem.activeLoan);
     } else {
       Alert.alert('Sin cobros pendientes', 'Todos los clientes de la ruta están al día.');
+    }
+  };
+
+  const handlePrintRouteSheetPdf = async () => {
+    // Defensa en profundidad: bloquear siempre si no es rol Administrador en modo admin
+    if (!canRolePrintRouteSheet(isAdminMode, currentUserRole)) {
+      Alert.alert(
+        'Acceso restringido',
+        'La impresión de la Hoja de Ruta PDF está habilitada únicamente para el rol Administrador.'
+      );
+      return;
+    }
+    if (isEditingRoute) {
+      Alert.alert(
+        'Guarda el orden primero',
+        'Pulsa "Guardar" para confirmar el nuevo orden de la ruta antes de generar el PDF.'
+      );
+      return;
+    }
+    if (filteredCards.length === 0) {
+      Alert.alert(
+        'Hoja de Ruta vacía',
+        'No hay clientes visibles con el filtro actual para generar la Hoja de Ruta PDF.'
+      );
+      return;
+    }
+
+    setIsPrintingRoutePdf(true);
+    try {
+      const allRoutes = localStore.getRoutes();
+      const allUsers = localStore.getUsers();
+      const routeMap = new Map(allRoutes.map((r) => [r.id, r]));
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+
+      const filterNameMap: Record<FilterType, string> = {
+        TODOS: 'Toda la ruta',
+        COBRAR_HOY: 'Cobrar hoy',
+        MORA: 'En mora',
+        AL_DIA: 'Al día',
+        PAGADOS: 'Gestionados',
+        PROMESAS: 'Promesas',
+      };
+      const freqSuffix =
+        frequencyFilter !== 'ALL' ? ` (${getFrequencyLabel(frequencyFilter)})` : '';
+      const filterLabel = `${filterNameMap[activeFilter] || 'Toda la ruta'}${freqSuffix}`;
+
+      const now = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const hours12 = now.getHours() % 12 || 12;
+      const ampm = now.getHours() >= 12 ? 'p.m.' : 'a.m.';
+      const generatedAtLabel = `${pad2(now.getDate())}/${pad2(now.getMonth() + 1)}/${now.getFullYear()} ${pad2(hours12)}:${pad2(now.getMinutes())} ${ampm}`;
+      const operatingDateLabel = formatDateLabel(todayStr);
+      const officeName = officeConfig.companyName || 'SISTEMA DE CARTERA';
+
+      // Agrupar por ruta respetando el orden exacto de visita (orderIndex ascendente por ruta)
+      const byRoute = new Map<string, typeof filteredCards>();
+      for (const card of filteredCards) {
+        const rid = card.activeLoan.routeId || card.customer.routeId || 'ROUTE-DEFAULT';
+        const list = byRoute.get(rid) || [];
+        list.push(card);
+        byRoute.set(rid, list);
+      }
+
+      const sections: RouteSheetSection[] = [];
+      for (const [rid, cards] of byRoute.entries()) {
+        const sortedCards = [...cards].sort((a, b) => {
+          const ordA = a.customer.orderIndex && a.customer.orderIndex > 0 ? a.customer.orderIndex : 999999;
+          const ordB = b.customer.orderIndex && b.customer.orderIndex > 0 ? b.customer.orderIndex : 999999;
+          if (ordA !== ordB) return ordA - ordB;
+          return (a.customer.fullName || '').localeCompare(b.customer.fullName || '');
+        });
+
+        const routeObj = routeMap.get(rid);
+        const routeName = routeObj?.name || (rid === 'ROUTE-DEFAULT' ? activeRouteLabel || 'Ruta General' : rid);
+        const collectorObj = routeObj?.collectorId ? userMap.get(routeObj.collectorId) : undefined;
+        const collectorName = routeObj?.collectorName || collectorObj?.name || 'Sin asignar';
+
+        const stops: RouteSheetStop[] = sortedCards.map((card, idx) => {
+          const oldestOverdue = card.customerInstallments.find(
+            (i) => i.pendingAmount > 0 && i.dueDate < todayStr
+          );
+          const nextPending = card.customerInstallments.find((i) => i.pendingAmount > 0);
+          const targetInst =
+            oldestOverdue ||
+            card.todayInstallment ||
+            nextPending ||
+            card.customerInstallments[card.customerInstallments.length - 1];
+
+          return {
+            order: idx + 1,
+            fullName: card.customer.fullName || '',
+            businessName: card.customer.businessName,
+            address: card.customer.address,
+            neighborhood: card.customer.neighborhood,
+            phone: card.customer.phone,
+            principalAmount: card.activeLoan.principal || 0,
+            totalAgreed: card.activeLoan.totalAgreed || 0,
+            installmentNumber: targetInst?.installmentNumber || 1,
+            totalInstallments: card.totalInstallmentsCount,
+            frequency: card.activeLoan.frequency,
+            installmentAmount: targetInst?.expectedAmount || card.activeLoan.installmentAmount || 0,
+            overdueTotal: card.delinquency.overdueAmount || 0,
+            loanBalance: card.remainingBalance || 0,
+            hasPromiseToday: card.hasPromise,
+            promiseAmount: card.todayPromise?.promisedAmount || card.activeLoan.installmentAmount || 0,
+          };
+        });
+
+        sections.push({
+          officeName,
+          routeName,
+          collectorName,
+          operatingDateLabel,
+          filterLabel,
+          generatedAtLabel,
+          stops,
+        });
+      }
+
+      const routeHint = sections.length === 1 ? sections[0].routeName : 'Todas-las-Rutas';
+      const result = await openOrShareRouteSheetPdf(sections, `Hoja-Ruta-${routeHint}-${todayStr}`);
+      if (!result.ok) {
+        Alert.alert('Error al generar PDF', result.error || 'No se pudo generar la Hoja de Ruta PDF.');
+      }
+    } catch (err: any) {
+      Alert.alert('Error al generar PDF', err?.message || 'No se pudo generar la Hoja de Ruta PDF.');
+    } finally {
+      setIsPrintingRoutePdf(false);
     }
   };
 
@@ -1686,6 +1852,21 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
               </TouchableOpacity>
             )}
 
+            {canPrintRouteSheet && !isEditingRoute && (
+              <TouchableOpacity
+                style={[styles.btnPrintPdfHeader, isPrintingRoutePdf && { opacity: 0.6 }]}
+                activeOpacity={0.75}
+                disabled={isPrintingRoutePdf}
+                accessibilityLabel="Imprimir Hoja de Ruta PDF"
+                onPress={handlePrintRouteSheetPdf}
+              >
+                <Printer size={13} color="#047857" style={{ marginRight: 4 }} />
+                <Text style={styles.btnPrintPdfHeaderText}>
+                  {isPrintingRoutePdf ? '...' : 'PDF'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
             {(canReorderRoute || isEditingRoute) && (
               <TouchableOpacity
                 style={[
@@ -1937,10 +2118,16 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
 
             return (
               <View key={customer.id} style={styles.reorderCard}>
-                {/* 1. Posición Secuencial Grande (#1, #2...) */}
-                <View style={styles.reorderIndexBadge}>
+                {/* 1. Posición Secuencial Grande (#1, #2...) - Tocar para mover directo a otra posición */}
+                <TouchableOpacity
+                  style={styles.reorderIndexBadge}
+                  activeOpacity={0.7}
+                  accessibilityLabel={`Mover ${customer.fullName} desde posición ${index + 1}`}
+                  onPress={() => handleOpenMovePositionModal(customer, index)}
+                >
                   <Text style={styles.reorderIndexText}>#{index + 1}</Text>
-                </View>
+                  <Text style={styles.reorderIndexHint}>Mover</Text>
+                </TouchableOpacity>
 
                 {/* 2. Información del Cliente */}
                 <View style={styles.reorderInfoCol}>
@@ -2251,6 +2438,53 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         onRenewLoan={(c, l) => onRenewCustomer && onRenewCustomer(c, l)}
         onDeleteCustomer={isAdminMode ? onDeleteCustomer : undefined}
       />
+
+      {/* Modal rápido para mover un cliente directamente a una posición exacta (ej. del último al #5) */}
+      <Modal
+        visible={!!movePositionTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMovePositionTarget(null)}
+      >
+        <View style={styles.movePosBackdrop}>
+          <View style={styles.movePosCard}>
+            <Text style={styles.movePosTitle}>Cambiar posición en ruta</Text>
+            {movePositionTarget && (
+              <Text style={styles.movePosSubtitle}>
+                {movePositionTarget.customer.fullName} (actualmente #{movePositionTarget.fromIndex + 1} de {editingCustomers.length})
+              </Text>
+            )}
+            <Text style={styles.movePosLabel}>
+              Nueva posición (1 a {editingCustomers.length}):
+            </Text>
+            <TextInput
+              style={styles.movePosInput}
+              value={movePositionInput}
+              onChangeText={setMovePositionInput}
+              keyboardType="number-pad"
+              placeholder="Ej. 5"
+              placeholderTextColor="#94A3B8"
+              autoFocus
+              selectTextOnFocus
+              onSubmitEditing={handleConfirmMovePosition}
+            />
+            <View style={styles.movePosButtonsRow}>
+              <TouchableOpacity
+                style={styles.movePosBtnCancel}
+                onPress={() => setMovePositionTarget(null)}
+              >
+                <Text style={styles.movePosBtnCancelText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.movePosBtnConfirm}
+                onPress={handleConfirmMovePosition}
+              >
+                <Text style={styles.movePosBtnConfirmText}>Mover</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -2799,6 +3033,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    rowGap: 6,
     marginBottom: 10,
   },
   routeHeaderTitle: {
@@ -2813,7 +3049,29 @@ const styles = StyleSheet.create({
   routeHeaderActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  btnPrintPdfHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    shadowColor: '#047857',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  btnPrintPdfHeaderText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#047857',
   },
   btnNuevoCreditoHeader: {
     flexDirection: 'row',
@@ -3413,8 +3671,8 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   reorderIndexBadge: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     backgroundColor: COLORS.primaryLight,
     borderWidth: 1.5,
@@ -3424,9 +3682,95 @@ const styles = StyleSheet.create({
   },
   reorderIndexText: {
     fontFamily: FONT_FAMILY,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '900',
     color: COLORS.primary,
+  },
+  reorderIndexHint: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 8.5,
+    fontWeight: '700',
+    color: '#64748B',
+    marginTop: 1,
+  },
+  movePosBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  movePosCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  movePosTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    marginBottom: 4,
+  },
+  movePosSubtitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12.5,
+    color: COLORS.textSecondary,
+    marginBottom: 12,
+  },
+  movePosLabel: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginBottom: 6,
+  },
+  movePosInput: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: FONT_FAMILY,
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginBottom: 14,
+  },
+  movePosButtonsRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  movePosBtnCancel: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+  },
+  movePosBtnCancelText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  movePosBtnConfirm: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#059669',
+  },
+  movePosBtnConfirmText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
   reorderInfoCol: {
     flex: 1,

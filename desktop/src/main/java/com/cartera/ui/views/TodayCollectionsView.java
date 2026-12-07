@@ -5,7 +5,9 @@ import com.cartera.collections.application.TodayCollectionsService.CollectionIte
 import com.cartera.infrastructure.persistence.entity.AppUserEntity;
 import com.cartera.infrastructure.persistence.entity.CustomerEntity;
 import com.cartera.infrastructure.persistence.entity.InstallmentEntity;
+import com.cartera.infrastructure.persistence.entity.LoanEntity;
 import com.cartera.infrastructure.persistence.entity.PaymentEntity;
+import com.cartera.infrastructure.persistence.entity.PaymentPromiseEntity;
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.entity.SystemSettingEntity;
 import com.cartera.infrastructure.persistence.repository.*;
@@ -16,6 +18,9 @@ import com.cartera.payments.application.RecordPaymentUseCase;
 import com.cartera.settlement.application.SettlementUseCase;
 import com.cartera.sync.application.MobileSyncProcessorService;
 import com.cartera.sync.infrastructure.LanSyncServerService;
+import com.cartera.ui.util.RouteSheetPdfGenerator;
+import com.cartera.ui.util.RouteSheetPdfGenerator.RouteSheetSection;
+import com.cartera.ui.util.RouteSheetPdfGenerator.RouteSheetStop;
 import com.cartera.ui.util.UiLabels;
 import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.receipts.application.OfficialReceiptService.OfficialReceiptModel;
@@ -31,7 +36,10 @@ import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 
+import java.awt.Desktop;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -39,6 +47,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -114,10 +123,12 @@ public class TodayCollectionsView extends VBox {
     private FilteredList<CollectionItem> filteredData;
     private final TableView<CollectionItem> table = new TableView<>();
 
+    private Button btnPrintRouteSheet;
     private Button btnReportExpense;
     private Button btnAutoSort;
     private Button btnMoveUp;
     private Button btnMoveDown;
+    private Button btnMoveToPosition;
     private TextField searchField;
     private ComboBox<String> cmbFreqFilter;
 
@@ -244,6 +255,13 @@ public class TodayCollectionsView extends VBox {
         lblCounter.setWrapText(true);
         titleBox.getChildren().addAll(title, lblCounter);
 
+        // Botón Imprimir Hoja de Ruta (PDF 2 columnas)
+        btnPrintRouteSheet = new Button("Imprimir Hoja de Ruta");
+        btnPrintRouteSheet.getStyleClass().add("btn-primary");
+        btnPrintRouteSheet.setStyle("-fx-font-size: 12px; -fx-padding: 7 14; -fx-font-weight: bold;");
+        btnPrintRouteSheet.setTooltip(new Tooltip("Generar y abrir la Hoja de Ruta imprimible en PDF (2 columnas por hoja)"));
+        btnPrintRouteSheet.setOnAction(e -> openPrintRouteSheetPdf());
+
         // Botón Registrar Gasto
         btnReportExpense = new Button("Gasto de Ruta");
         btnReportExpense.getStyleClass().add("btn-secondary");
@@ -256,7 +274,7 @@ public class TodayCollectionsView extends VBox {
         btnRefresh.setStyle("-fx-font-size: 12px; -fx-padding: 7 12;");
         btnRefresh.setOnAction(e -> refreshData());
 
-        FlowPane actions = UiLabels.actionFlow(8, 8, btnReportExpense, btnRefresh);
+        FlowPane actions = UiLabels.actionFlow(8, 8, btnPrintRouteSheet, btnReportExpense, btnRefresh);
         top.getChildren().addAll(titleBox, actions);
         getChildren().add(top);
     }
@@ -435,9 +453,15 @@ public class TodayCollectionsView extends VBox {
         btnMoveDown.setTooltip(new Tooltip("Bajar cliente en el orden de visita"));
         btnMoveDown.setOnAction(e -> moveSelectedRow(1));
 
+        btnMoveToPosition = new Button("Mover a #");
+        btnMoveToPosition.getStyleClass().add("btn-secondary");
+        btnMoveToPosition.setStyle("-fx-font-size: 11px; -fx-padding: 6 10; -fx-font-weight: bold;");
+        btnMoveToPosition.setTooltip(new Tooltip("Mover el cliente seleccionado directamente a una posición exacta (ej. del último al #5)"));
+        btnMoveToPosition.setOnAction(e -> moveSelectedRowToPosition());
+
         HBox freqGroup = new HBox(6, lblFreq, cmbFreqFilter);
         freqGroup.setAlignment(Pos.CENTER_LEFT);
-        FlowPane searchRow = UiLabels.actionFlow(8, 8, searchField, freqGroup, btnAutoSort, btnMoveUp, btnMoveDown);
+        FlowPane searchRow = UiLabels.actionFlow(8, 8, searchField, freqGroup, btnAutoSort, btnMoveUp, btnMoveDown, btnMoveToPosition);
 
         routeContainer.getChildren().addAll(searchRow, buildTableCard());
         getChildren().add(routeContainer);
@@ -470,12 +494,72 @@ public class TodayCollectionsView extends VBox {
         if (masterIdx >= 0 && neighborMasterIdx >= 0 && masterIdx != neighborMasterIdx) {
             masterData.set(masterIdx, neighbor);
             masterData.set(neighborMasterIdx, selected);
-            table.getSelectionModel().select(selected);
-            persistCurrentRouteOrder();
+            persistCurrentRouteOrder(selected.loanId());
         }
     }
 
+    private void moveSelectedRowToPosition() {
+        CollectionItem selected = table.getSelectionModel().getSelectedItem();
+        if (selected == null) {
+            showAlert(Alert.AlertType.INFORMATION, "Seleccione un cliente",
+                    "Seleccione primero el cliente en la tabla para moverlo a una posición específica de la ruta.");
+            return;
+        }
+        int total = masterData.size();
+        if (total <= 1) return;
+
+        int currentPos = masterData.indexOf(selected) + 1;
+        TextInputDialog dialog = new TextInputDialog(String.valueOf(currentPos));
+        dialog.initOwner(primaryStage);
+        dialog.setTitle("Cambiar posición en la ruta");
+        dialog.setHeaderText("Mover a " + selected.fullName() + " (actualmente #" + currentPos + " de " + total + ")");
+        dialog.setContentText("Nueva posición (1 a " + total + "):");
+
+        Optional<String> input = dialog.showAndWait();
+        if (input.isEmpty()) return;
+
+        int targetPos;
+        try {
+            targetPos = Integer.parseInt(input.get().trim());
+        } catch (NumberFormatException ex) {
+            showAlert(Alert.AlertType.WARNING, "Posición inválida", "Ingrese un número entero entre 1 y " + total + ".");
+            return;
+        }
+        if (targetPos < 1 || targetPos > total) {
+            showAlert(Alert.AlertType.WARNING, "Fuera de rango", "La posición debe estar entre 1 y " + total + ".");
+            return;
+        }
+        if (targetPos == currentPos) return;
+
+        table.getSortOrder().clear();
+        List<String> currentIds = masterData.stream().map(CollectionItem::customerId).toList();
+        List<String> reorderedIds = TodayCollectionsService.reorderCustomerIdsToPosition(
+                currentIds, selected.customerId(), targetPos);
+
+        Map<String, List<CollectionItem>> byCustomer = new LinkedHashMap<>();
+        for (CollectionItem item : masterData) {
+            byCustomer.computeIfAbsent(item.customerId(), k -> new ArrayList<>()).add(item);
+        }
+        List<CollectionItem> reorderedItems = new ArrayList<>(masterData.size());
+        for (String cid : reorderedIds) {
+            List<CollectionItem> group = byCustomer.remove(cid);
+            if (group != null) {
+                reorderedItems.addAll(group);
+            }
+        }
+        for (List<CollectionItem> rem : byCustomer.values()) {
+            reorderedItems.addAll(rem);
+        }
+
+        masterData.setAll(reorderedItems);
+        persistCurrentRouteOrder(selected.loanId());
+    }
+
     private void persistCurrentRouteOrder() {
+        persistCurrentRouteOrder(null);
+    }
+
+    private void persistCurrentRouteOrder(String preserveLoanId) {
         if (collectionsService == null || masterData.isEmpty()) return;
         try {
             List<String> orderedCustomerIds = masterData.stream()
@@ -483,7 +567,206 @@ public class TodayCollectionsView extends VBox {
                     .distinct()
                     .toList();
             collectionsService.saveCustomerRouteOrder(orderedCustomerIds);
+
+            Map<String, Integer> orderByCustomer = new HashMap<>();
+            for (int i = 0; i < orderedCustomerIds.size(); i++) {
+                orderByCustomer.put(orderedCustomerIds.get(i), i + 1);
+            }
+            List<CollectionItem> updated = new ArrayList<>(masterData.size());
+            CollectionItem toSelect = null;
+            for (CollectionItem item : masterData) {
+                int assigned = orderByCustomer.getOrDefault(item.customerId(), item.orderIndex());
+                CollectionItem refreshed = item.withOrderIndex(assigned);
+                updated.add(refreshed);
+                if (preserveLoanId != null && preserveLoanId.equals(refreshed.loanId())) {
+                    toSelect = refreshed;
+                }
+            }
+            masterData.setAll(updated);
+            if (toSelect != null) {
+                table.getSelectionModel().select(toSelect);
+                table.scrollTo(toSelect);
+            }
+            if (onDataUpdated != null) {
+                onDataUpdated.run();
+            }
         } catch (Exception ignored) {}
+    }
+
+    private void openPrintRouteSheetPdf() {
+        List<CollectionItem> visible = new ArrayList<>(filteredData);
+        if (visible.isEmpty()) {
+            showAlert(Alert.AlertType.INFORMATION, "Hoja de Ruta vacía",
+                    "No hay clientes visibles con el filtro actual para generar la Hoja de Ruta PDF.");
+            return;
+        }
+
+        try {
+            String officeName = resolveOfficeCompanyName();
+            LocalDate opDate = activeOperatingDate != null ? activeOperatingDate : LocalDate.now();
+            String operatingDateLabel = formatSpanishOperatingDate(opDate);
+            String generatedAt = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy hh:mm a", Locale.forLanguageTag("es-CO")));
+            String filterLabel = buildActiveFilterLabel();
+            String todayIso = opDate.toString();
+
+            Map<String, LoanEntity> loansById = new HashMap<>();
+            if (loanRepository != null) {
+                for (LoanEntity l : loanRepository.findAll()) {
+                    loansById.put(l.getId(), l);
+                }
+            }
+
+            Map<String, BigDecimal> promiseAmountByLoan = new HashMap<>();
+            if (paymentPromiseRepository != null) {
+                for (PaymentPromiseEntity pr : paymentPromiseRepository.findAll()) {
+                    String st = pr.getStatus() != null ? pr.getStatus().toUpperCase(Locale.ROOT) : "";
+                    boolean active = "PENDIENTE".equals(st) || "ACTIVA".equals(st) || "VIGENTE".equals(st) || "PROMESA".equals(st);
+                    if (!active || pr.getLoanId() == null) continue;
+                    if (pr.getPromisedDate() != null && pr.getPromisedDate().compareTo(todayIso) <= 0) {
+                        BigDecimal amt = pr.getAmount() != null ? pr.getAmount() : BigDecimal.ZERO;
+                        promiseAmountByLoan.putIfAbsent(pr.getLoanId(), amt);
+                    }
+                }
+            }
+
+            // Agrupar por ruta manteniendo el orden exacto de visita (orderIndex ascendente por ruta)
+            Map<String, List<CollectionItem>> byRoute = new LinkedHashMap<>();
+            for (CollectionItem item : visible) {
+                String rid = (item.routeId() != null && !item.routeId().isBlank()) ? item.routeId() : "ROUTE-DEFAULT";
+                byRoute.computeIfAbsent(rid, k -> new ArrayList<>()).add(item);
+            }
+
+            List<RouteSheetSection> sections = new ArrayList<>();
+            for (Map.Entry<String, List<CollectionItem>> entry : byRoute.entrySet()) {
+                String routeId = entry.getKey();
+                List<CollectionItem> routeItems = new ArrayList<>(entry.getValue());
+                routeItems.sort(Comparator
+                        .comparingInt((CollectionItem i) -> i.orderIndex() > 0 ? 0 : 1)
+                        .thenComparingInt(CollectionItem::orderIndex)
+                        .thenComparing(CollectionItem::fullName, Comparator.nullsLast(String::compareToIgnoreCase)));
+
+                String routeDisplay = routeNameCache.getOrDefault(routeId, "ROUTE-DEFAULT".equals(routeId) ? "Ruta General" : routeId);
+                String collectorId = null;
+                if (routeRepository != null) {
+                    collectorId = routeRepository.findById(routeId)
+                            .map(RouteEntity::getCollectorId)
+                            .filter(id -> id != null && !id.isBlank())
+                            .orElse(null);
+                }
+                String collectorDisplay = resolveCollectorDisplayName(collectorId);
+
+                List<RouteSheetStop> stops = new ArrayList<>(routeItems.size());
+                for (int i = 0; i < routeItems.size(); i++) {
+                    CollectionItem item = routeItems.get(i);
+                    LoanEntity loan = loansById.get(item.loanId());
+                    BigDecimal principal = (loan != null && loan.getPrincipal() != null)
+                            ? loan.getPrincipal()
+                            : (item.loanTotal() != null ? item.loanTotal() : BigDecimal.ZERO);
+                    BigDecimal totalAgreed = (loan != null && loan.getTotalAgreed() != null)
+                            ? loan.getTotalAgreed()
+                            : (item.loanTotal() != null ? item.loanTotal() : BigDecimal.ZERO);
+                    int totalInsts = (loan != null && loan.getInstallmentCount() != null)
+                            ? loan.getInstallmentCount()
+                            : 0;
+                    boolean hasPromise = item.statusText() != null
+                            && item.statusText().toUpperCase(Locale.ROOT).contains("PROMESA");
+                    BigDecimal promiseAmt = promiseAmountByLoan.getOrDefault(item.loanId(), item.installmentAmount());
+
+                    stops.add(new RouteSheetStop(
+                            i + 1,
+                            item.fullName(),
+                            item.businessName(),
+                            item.address(),
+                            item.neighborhood(),
+                            item.phone(),
+                            principal,
+                            totalAgreed,
+                            item.installmentNumber(),
+                            totalInsts,
+                            item.frequency(),
+                            item.installmentAmount(),
+                            item.overdueTotal(),
+                            item.loanBalance(),
+                            hasPromise,
+                            promiseAmt
+                    ));
+                }
+
+                sections.add(new RouteSheetSection(
+                        officeName,
+                        routeDisplay,
+                        collectorDisplay,
+                        operatingDateLabel,
+                        filterLabel,
+                        generatedAt,
+                        stops
+                ));
+            }
+
+            byte[] pdfBytes = RouteSheetPdfGenerator.generatePdf(sections);
+            Path exportDir = Path.of(System.getProperty("user.home"), ".sistema-cartera", "exports");
+            Files.createDirectories(exportDir);
+
+            String routeSlug = sections.size() == 1
+                    ? sanitizeFileSlug(sections.get(0).routeName())
+                    : "Todas-las-Rutas";
+            String fileName = "Hoja-Ruta-" + routeSlug + "-" + opDate + ".pdf";
+            Path outFile = exportDir.resolve(fileName);
+            Files.write(outFile, pdfBytes);
+
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                Desktop.getDesktop().open(outFile.toFile());
+            } else {
+                showAlert(Alert.AlertType.INFORMATION, "Hoja de Ruta PDF generada",
+                        "PDF guardado exitosamente en:\n" + outFile.toAbsolutePath());
+            }
+        } catch (Exception ex) {
+            showAlert(Alert.AlertType.ERROR, "Error al generar PDF",
+                    "No se pudo generar la Hoja de Ruta PDF: " + ex.getMessage());
+        }
+    }
+
+    private String resolveOfficeCompanyName() {
+        if (systemSettingRepository != null) {
+            Optional<String> primary = systemSettingRepository.findById("company_name")
+                    .map(SystemSettingEntity::getSettingValue)
+                    .filter(v -> v != null && !v.isBlank());
+            if (primary.isPresent()) return primary.get().trim();
+            Optional<String> secondary = systemSettingRepository.findById("office.company_name")
+                    .map(SystemSettingEntity::getSettingValue)
+                    .filter(v -> v != null && !v.isBlank());
+            if (secondary.isPresent()) return secondary.get().trim();
+        }
+        return "SISTEMA DE CARTERA";
+    }
+
+    private String buildActiveFilterLabel() {
+        String pill = switch (currentFilter) {
+            case COBRAR_HOY -> "Cobrar hoy";
+            case MORA -> "En mora";
+            case AL_DIA -> "Al día";
+            case PAGADOS -> "Pagados hoy";
+            case PROMESAS -> "Promesas";
+            case TODOS -> "Toda la ruta";
+        };
+        String freq = cmbFreqFilter != null ? cmbFreqFilter.getValue() : "TODAS";
+        if (freq != null && !"TODAS".equalsIgnoreCase(freq)) {
+            return pill + " (" + RouteSheetPdfGenerator.formatFrequencyLabel(freq) + ")";
+        }
+        return pill;
+    }
+
+    private static String formatSpanishOperatingDate(LocalDate date) {
+        if (date == null) return "";
+        String formatted = date.format(DateTimeFormatter.ofPattern("EEEE dd/MM/yyyy", Locale.forLanguageTag("es-CO")));
+        if (formatted.isEmpty()) return formatted;
+        return Character.toUpperCase(formatted.charAt(0)) + formatted.substring(1);
+    }
+
+    private static String sanitizeFileSlug(String raw) {
+        if (raw == null || raw.isBlank()) return "Ruta";
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9_-]+", "-").replaceAll("^-+|-+$", "");
+        return clean.isEmpty() ? "Ruta" : clean;
     }
 
     private void autoSortByPriority() {
@@ -885,6 +1168,7 @@ public class TodayCollectionsView extends VBox {
         if (btnAutoSort != null) btnAutoSort.setDisable(!allowReorder);
         if (btnMoveUp != null) btnMoveUp.setDisable(!allowReorder);
         if (btnMoveDown != null) btnMoveDown.setDisable(!allowReorder);
+        if (btnMoveToPosition != null) btnMoveToPosition.setDisable(!allowReorder);
 
         Map<String, String> freshRoutes = new HashMap<>();
         if (routeRepository != null) {

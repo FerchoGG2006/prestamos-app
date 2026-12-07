@@ -1098,6 +1098,7 @@ function MainApp({
     metrics: routeMetrics,
     todayStr,
     isAdminMode: isAdminUser,
+    currentUserRole: currentUser?.role,
     currentUserId: currentUser?.id,
     officeConfig,
     nonPaymentVisits,
