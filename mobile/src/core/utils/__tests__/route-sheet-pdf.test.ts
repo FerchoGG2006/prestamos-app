@@ -154,5 +154,25 @@ export const routeSheetPdfTests = (async () => {
     'El modo Ordenar móvil debe permitir salto directo tocando la posición #N'
   );
 
+  // 7. Regresión Android SDK 57: PDF nativo usa expo-file-system/legacy y appUpdates muestra OTA
+  const routePdfSrc: string = fs.readFileSync(path.resolve(__dirname, '../route-sheet-pdf.ts'), 'utf8');
+  const receiptPdfSrc: string = fs.readFileSync(path.resolve(__dirname, '../receipt-pdf.ts'), 'utf8');
+  const appUpdatesSrc: string = fs.readFileSync(
+    path.resolve(__dirname, '../../../presentation/utils/appUpdates.ts'),
+    'utf8'
+  );
+  check(
+    routePdfSrc.includes("require('expo-file-system/legacy')"),
+    'route-sheet-pdf.ts debe cargar expo-file-system/legacy para compatibilidad con Android APK SDK 57'
+  );
+  check(
+    receiptPdfSrc.includes("require('expo-file-system/legacy')"),
+    'receipt-pdf.ts debe cargar expo-file-system/legacy para compatibilidad con Android APK SDK 57'
+  );
+  check(
+    appUpdatesSrc.includes('otaCheckInFlight') && appUpdatesSrc.includes('startNativeOtaAutoUpdater'),
+    'appUpdates.ts debe proteger checkAndDownloadUpdate con mutex y habilitar auto-chequeo OTA nativo'
+  );
+
   console.log(`PASS route-sheet-pdf.test.ts (${assertions}/${assertions} assertions)`);
 })();

@@ -3,7 +3,21 @@ import { Alert, Platform, Linking } from 'react-native';
 
 export const CURRENT_APP_VERSION = '1.2.18';
 export const CURRENT_VERSION_CODE = 20;
-export const WEB_BUILD_LABEL = 'web 1.2.39 (2026-12-07)';
+export const OTA_PATCH_VERSION = '1.2.40';
+export const OTA_BUILD_DATE = '2026-12-09';
+export const WEB_BUILD_LABEL = `web ${OTA_PATCH_VERSION} (${OTA_BUILD_DATE})`;
+
+/**
+ * Etiqueta visible de versión unificada:
+ * - En Web/iPhone PWA: "web 1.2.40 (2026-12-09)"
+ * - En APK Android / iOS nativo: "v1.2.18 · OTA 1.2.40" (distingue binario base y parche OTA activo)
+ */
+export function getDisplayAppVersion(): string {
+  if (Platform.OS === 'web') {
+    return WEB_BUILD_LABEL;
+  }
+  return `v${CURRENT_APP_VERSION} · OTA ${OTA_PATCH_VERSION}`;
+}
 
 export async function forceReloadWebBundle(): Promise<void> {
   if (Platform.OS !== 'web' || typeof window === 'undefined') {
@@ -66,6 +80,20 @@ export function startWebAutoUpdater(): void {
   });
   setInterval(() => checkWebBundleUpdate(), 10 * 60 * 1000);
 }
+
+let nativeOtaAutoUpdaterStarted = false;
+/**
+ * Auto-actualizador OTA periódico para dispositivos Android/iOS instalados con APK/IPA:
+ * Verifica en segundo plano cada 10 minutos para que teléfonos que no se cierran
+ * durante toda la jornada también reciban parches OTA automáticamente.
+ */
+export function startNativeOtaAutoUpdater(): void {
+  if (nativeOtaAutoUpdaterStarted || Platform.OS === 'web' || __DEV__) return;
+  nativeOtaAutoUpdaterStarted = true;
+  setInterval(() => {
+    checkAndDownloadUpdate(true).catch(() => {});
+  }, 10 * 60 * 1000);
+}
 export const CLOUD_VERSION_URL =
   'https://raw.githubusercontent.com/FerchoGG2006/prestamos-app/main/version.json';
 
@@ -114,8 +142,11 @@ export function compareSemver(v1: string, v2: string): number {
   return 0;
 }
 
+let otaCheckInFlight: Promise<boolean> | null = null;
+
 /**
  * Escenario B: Comprueba y descarga parches OTA silenciosos en segundo plano con expo-updates.
+ * Protegido con mutex (otaCheckInFlight) para evitar colisiones entre ON_LOAD, AppState y tap manual.
  */
 export async function checkAndDownloadUpdate(silent: boolean = true): Promise<boolean> {
   if (Platform.OS === 'web') {
@@ -151,57 +182,79 @@ export async function checkAndDownloadUpdate(silent: boolean = true): Promise<bo
     return false;
   }
 
-  try {
-    const check = await Updates.checkForUpdateAsync();
-    if (check.isAvailable) {
-      const fetchResult = await Updates.fetchUpdateAsync();
-      if (fetchResult.isNew) {
-        if (silent) {
-          try {
-            await Updates.reloadAsync();
-          } catch {
-            // Fallback silencioso si reload falla
+  if (otaCheckInFlight) {
+    return otaCheckInFlight;
+  }
+
+  const runCheck = async (): Promise<boolean> => {
+    try {
+      if (!Updates.isEnabled) {
+        if (!silent) {
+          Alert.alert(
+            'OTA No Habilitado',
+            `Esta compilación (${getDisplayAppVersion()}) no tiene expo-updates activo.`
+          );
+        }
+        return false;
+      }
+
+      const check = await Updates.checkForUpdateAsync();
+      if (check.isAvailable) {
+        const fetchResult = await Updates.fetchUpdateAsync();
+        if (fetchResult.isNew) {
+          if (silent) {
+            try {
+              await Updates.reloadAsync();
+            } catch {
+              // Fallback silencioso si reload falla
+            }
+            return true;
           }
+          Alert.alert(
+            'Nueva Actualización Lista',
+            'Se han descargado las últimas mejoras y correcciones del sistema. ¿Deseas reiniciar la aplicación ahora para aplicarlas?',
+            [
+              { text: 'Más tarde', style: 'cancel' },
+              {
+                text: 'Reiniciar Ahora',
+                style: 'default',
+                onPress: async () => {
+                  try {
+                    await Updates.reloadAsync();
+                  } catch {
+                    // Fallback si reload falla
+                  }
+                },
+              },
+            ]
+          );
           return true;
         }
-        Alert.alert(
-          'Nueva Actualización Lista',
-          'Se han descargado las últimas mejoras y correcciones del sistema. ¿Deseas reiniciar la aplicación ahora para aplicarlas?',
-          [
-            { text: 'Más tarde', style: 'cancel' },
-            {
-              text: 'Reiniciar Ahora',
-              style: 'default',
-              onPress: async () => {
-                try {
-                  await Updates.reloadAsync();
-                } catch {
-                  // Fallback si reload falla
-                }
-              },
-            },
-          ]
-        );
-        return true;
+      } else {
+        if (!silent) {
+          const channelTag = Updates.channel ? ` · Canal: ${Updates.channel}` : '';
+          Alert.alert(
+            'Sistema al Día (OTA)',
+            `Tu aplicación cuenta con el último parche disponible (${getDisplayAppVersion()}${channelTag}).`
+          );
+        }
       }
-    } else {
+    } catch (err: any) {
+      console.warn('[Updates] Error al verificar actualización OTA:', err);
       if (!silent) {
         Alert.alert(
-          'Sistema al Día (OTA)',
-          `Tu aplicación cuenta con el último parche en caliente disponible (v${CURRENT_APP_VERSION}).`
+          'Sin Conexión OTA',
+          `No fue posible consultar el servidor de parches en la nube (${err?.message || 'verifica tu conexión a internet'}).`
         );
       }
     }
-  } catch (err: any) {
-    console.warn('[Updates] Error al verificar actualización OTA:', err);
-    if (!silent) {
-      Alert.alert(
-        'Sin Conexión OTA',
-        'No fue posible consultar el servidor de parches en la nube. Verifica tu conexión a internet.'
-      );
-    }
-  }
-  return false;
+    return false;
+  };
+
+  otaCheckInFlight = runCheck().finally(() => {
+    otaCheckInFlight = null;
+  });
+  return otaCheckInFlight;
 }
 
 /**
@@ -424,12 +477,12 @@ export async function checkAllUpdates(options?: {
     if (Platform.OS === 'web') {
       Alert.alert(
         'Sistema al Día',
-        `Kredia Web se encuentra en la versión más reciente (v${CURRENT_APP_VERSION}).`
+        `Kredia Web se encuentra en la versión más reciente (${getDisplayAppVersion()}).`
       );
     } else {
       Alert.alert(
         'Sistema al Día',
-        `Kredia móvil se encuentra en la versión más reciente (v${CURRENT_APP_VERSION}, compilación ${CURRENT_VERSION_CODE}). No hay actualizaciones de APK pendientes.`
+        `Kredia móvil se encuentra en la versión más reciente (${getDisplayAppVersion()}, compilación ${CURRENT_VERSION_CODE}). No hay actualizaciones de APK pendientes.`
       );
     }
   }

@@ -43,7 +43,7 @@ import {
 } from '../../../core/utils/whatsapp-receipt';
 import { CustomerOptionsModal } from '../../components/CustomerOptionsModal';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
-import { forceReloadWebBundle, WEB_BUILD_LABEL } from '../../utils/appUpdates';
+import { checkAllUpdates, forceReloadWebBundle, getDisplayAppVersion, WEB_BUILD_LABEL } from '../../utils/appUpdates';
 import {
   Search,
   Check,
@@ -886,39 +886,41 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
           )}
         </View>
 
-        {/* BARRA DE ACTUALIZACIÓN EN VIVO (WEB / IPHONE) */}
-        {Platform.OS === 'web' && (
-          <TouchableOpacity
-            onPress={async () => {
-              await cloudSyncEngine.syncBidirectional().catch(() => {});
+        {/* BARRA DE VERSIÓN Y ACTUALIZACIÓN EN VIVO (WEB / ANDROID / IPHONE) */}
+        <TouchableOpacity
+          onPress={async () => {
+            await cloudSyncEngine.syncBidirectional().catch(() => {});
+            if (Platform.OS === 'web') {
               await forceReloadWebBundle();
-            }}
-            activeOpacity={0.7}
-            style={{
-              marginHorizontal: 16,
-              marginBottom: 10,
-              paddingVertical: 7,
-              paddingHorizontal: 12,
-              backgroundColor: '#EFF6FF',
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: '#BFDBFE',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <RefreshCw size={12} color="#2563EB" />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>
-                Kredia • {WEB_BUILD_LABEL}
-              </Text>
-            </View>
-            <Text style={{ fontSize: 10, fontWeight: '800', color: '#2563EB' }}>
-              ↻ Actualizar
+            } else {
+              await checkAllUpdates({ silent: false, serverUrl: officeConfig.officeServerUrl });
+            }
+          }}
+          activeOpacity={0.7}
+          style={{
+            marginHorizontal: 16,
+            marginBottom: 10,
+            paddingVertical: 7,
+            paddingHorizontal: 12,
+            backgroundColor: '#EFF6FF',
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: '#BFDBFE',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <RefreshCw size={12} color="#2563EB" />
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>
+              Kredia • {getDisplayAppVersion()}
             </Text>
-          </TouchableOpacity>
-        )}
+          </View>
+          <Text style={{ fontSize: 10, fontWeight: '800', color: '#2563EB' }}>
+            ↻ Actualizar
+          </Text>
+        </TouchableOpacity>
 
         {/* 3. HÉROE: PATRIMONIO OPERATIVO (UNA SOLA TARJETA BLANCA LIMPIA) */}
         <View style={styles.patrimonioHeroCard}>

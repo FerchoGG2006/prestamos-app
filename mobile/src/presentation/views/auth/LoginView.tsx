@@ -44,7 +44,7 @@ import {
   TactilePressable,
   useShakeAnimation,
 } from '../../components/MotionPrimitives';
-import { WEB_BUILD_LABEL } from '../../utils/appUpdates';
+import { checkAllUpdates, getDisplayAppVersion } from '../../utils/appUpdates';
 import {
   VENDOR_WHATSAPP_DISPLAY,
   buildVendorAccessRequestUrl,
@@ -867,7 +867,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={async () => {
-                if (typeof window !== 'undefined') {
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
                   try {
                     if ('caches' in window) {
                       const keys = await window.caches.keys();
@@ -875,6 +875,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     }
                   } catch {}
                   window.location.replace(`${window.location.origin}/?_v=${Date.now()}`);
+                } else {
+                  await checkAllUpdates({ silent: false });
                 }
               }}
               style={{
@@ -897,7 +899,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   fontFamily: FONT_FAMILY,
                 }}
               >
-                Kredia • {WEB_BUILD_LABEL} · Forzar Actualización
+                Kredia • {getDisplayAppVersion()} · {Platform.OS === 'web' ? 'Forzar Actualización' : 'Buscar Actualización'}
               </Text>
             </TouchableOpacity>
           </View>

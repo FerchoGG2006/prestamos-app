@@ -28,7 +28,7 @@ import {
   validateSecurePassword,
 } from '../../core/utils/security';
 import { formatCOP } from '../../core/config/business-rules';
-import { checkAllUpdates, CURRENT_APP_VERSION } from '../utils/appUpdates';
+import { checkAllUpdates, getDisplayAppVersion } from '../utils/appUpdates';
 import { cloudSyncEngine } from '../../infrastructure/sync/cloud-sync';
 import {
   Building2,
@@ -1025,7 +1025,7 @@ export const OfficeConfigModal: React.FC<OfficeConfigModalProps> = ({
                       }}
                     >
                       <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.primary }}>
-                        v{CURRENT_APP_VERSION}
+                        {getDisplayAppVersion()}
                       </Text>
                     </View>
                   </View>

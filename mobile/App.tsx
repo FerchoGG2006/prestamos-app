@@ -159,7 +159,9 @@ import {
   AppVersionInfo,
   CURRENT_APP_VERSION,
   WEB_BUILD_LABEL,
+  getDisplayAppVersion,
   startWebAutoUpdater,
+  startNativeOtaAutoUpdater,
 } from './src/presentation/utils/appUpdates';
 import { AppUpdateModal } from './src/presentation/components/AppUpdateModal';
 import { IosInstallPrompt } from './src/presentation/components/IosInstallPrompt';
@@ -904,6 +906,8 @@ function MainApp({
     performAppUpdatesCheck(true);
     // Web/iPhone: detectar automáticamente nuevas publicaciones en el mismo dominio
     startWebAutoUpdater();
+    // Android/iOS APK: verificación periódica silenciosa cada 10 min por si no se cierra la app
+    startNativeOtaAutoUpdater();
     return () => unsubscribe();
   }, []);
 
@@ -2183,8 +2187,8 @@ function MainApp({
                     <Text style={[styles.operationMenuTitle, { color: '#2563EB' }]}>Buscar Actualizaciones</Text>
                     <Text style={styles.operationMenuSubtitle}>
                       {Platform.OS === 'web'
-                        ? `Actualizar app · ${WEB_BUILD_LABEL}`
-                        : `Consultar parches OTA e instalador APK (v${CURRENT_APP_VERSION})`}
+                        ? `Actualizar app · ${getDisplayAppVersion()}`
+                        : `Consultar parches OTA e instalador APK (${getDisplayAppVersion()})`}
                     </Text>
                   </View>
                   <ChevronDown size={16} color={COLORS.textMuted} style={{ transform: [{ rotate: '-90deg' }] }} />
@@ -2261,8 +2265,8 @@ function MainApp({
                     <Text style={[styles.operationMenuTitle, { color: '#2563EB' }]}>Buscar Actualizaciones</Text>
                     <Text style={styles.operationMenuSubtitle}>
                       {Platform.OS === 'web'
-                        ? `Actualizar app · ${WEB_BUILD_LABEL}`
-                        : `Consultar parches OTA e instalador APK (v${CURRENT_APP_VERSION})`}
+                        ? `Actualizar app · ${getDisplayAppVersion()}`
+                        : `Consultar parches OTA e instalador APK (${getDisplayAppVersion()})`}
                     </Text>
                   </View>
                   <ChevronDown size={16} color={COLORS.textMuted} style={{ transform: [{ rotate: '-90deg' }] }} />

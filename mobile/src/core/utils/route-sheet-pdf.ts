@@ -744,11 +744,17 @@ export async function openOrShareRouteSheetPdf(
       return { ok: true, mode: 'download' };
     }
 
-    // Native Android / iOS usando expo-file-system + Share / IntentLauncher
+    // Native Android / iOS usando expo-file-system/legacy (Expo SDK 57+) + Share / IntentLauncher
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Platform, Share } = require('react-native');
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const FileSystem = require('expo-file-system');
+    let FileSystem: any;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      FileSystem = require('expo-file-system/legacy');
+    } catch {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      FileSystem = require('expo-file-system');
+    }
     const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory || '';
     const fileUri = `${baseDir}${fileName}`;
     const base64 = encodeBytesToBase64(pdfBytes);
