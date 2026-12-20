@@ -1487,6 +1487,8 @@ class SupabaseSyncService {
   ): Promise<{
     ok: boolean;
     deleted?: boolean;
+    archived?: boolean;
+    mode?: 'ARCHIVED_HISTORY_PRESERVED' | 'HARD_DELETED';
     alreadyDeleted?: boolean;
     sessionInvalid?: boolean;
     forbidden?: boolean;
@@ -1521,6 +1523,8 @@ class SupabaseSyncService {
       return {
         ok: true,
         deleted: Boolean(data.deleted),
+        archived: Boolean(data.archived),
+        mode: data.mode,
         alreadyDeleted: Boolean(data.already_deleted),
       };
     } catch (err: any) {

@@ -1704,7 +1704,29 @@ class LocalStore {
     if (remote.routes.length > 0) {
       this.routes = [...remote.routes];
     }
-    if (remote.customers.length > 0) this.customers = mergeById(this.customers, remote.customers);
+    if (remote.customers.length > 0) {
+      const custMap = new Map<string, Customer>();
+      for (const localCust of this.customers) custMap.set(localCust.id, localCust);
+      for (const remoteCust of remote.customers) {
+        const localCust = custMap.get(remoteCust.id);
+        if (
+          localCust &&
+          localCust.status === 'INACTIVE' &&
+          remoteCust.status !== 'INACTIVE' &&
+          (localCust.updatedAt || '') > (remoteCust.updatedAt || '')
+        ) {
+          // Proteger baja lógica local reciente contra caché remota antigua
+          custMap.set(remoteCust.id, {
+            ...remoteCust,
+            status: 'INACTIVE',
+            updatedAt: localCust.updatedAt,
+          });
+        } else {
+          custMap.set(remoteCust.id, remoteCust);
+        }
+      }
+      this.customers = Array.from(custMap.values());
+    }
     if (remote.loans.length > 0) {
       const loanMap = new Map<string, Loan>();
       for (const localLoan of this.loans) loanMap.set(localLoan.id, localLoan);
@@ -3370,16 +3392,111 @@ class LocalStore {
   }
 
   /**
-   * Eliminar Cliente del Directorio y la Ruta
-   * Valida si tiene créditos activos con saldo pendiente. Si force=true, procede
-   * cancelando los créditos activos y eliminando al cliente con auditoría inmutable.
+   * Calcula el siguiente consecutivo de crédito de forma estrictamente monotónica,
+   * evitando duplicar códigos (#00151) después de anulaciones o eliminaciones.
+   */
+  private getNextLoanNumber(): string {
+    let maxNum = 100 + this.loans.length;
+    for (const l of this.loans) {
+      const match = String(l.loanNumber || '').match(/(\d+)/);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNum) {
+          maxNum = parsed;
+        }
+      }
+    }
+    return `#${String(maxNum + 1).padStart(5, '0')}`;
+  }
+
+  /**
+   * Evalúa si un cliente posee historial financiero consolidado (créditos pagados/renovados,
+   * cartulina migrada con abonos previos o pagos completados) que jamás debe borrarse
+   * físicamente porque destruiría el efectivo ya cobrado en Base en oficina y cierres diarios.
+   */
+  public hasCustomerHistoricalFinancials(customerId: string): {
+    hasHistory: boolean;
+    paidLoansCount: number;
+    completedPaymentsCount: number;
+    renewalsCount: number;
+    activeLoansWithPaymentsCount: number;
+  } {
+    const customerLoans = this.loans.filter((l) => l.customerId === customerId);
+    const customerLoanIds = new Set(customerLoans.map((l) => l.id));
+
+    const isMigratedLoan = (l: Loan) =>
+      Boolean(
+        l.notes?.startsWith('Migrado de cartulina física') ||
+          l.notes?.startsWith('Migrado de cartulina fisica')
+      );
+
+    let paidLoansCount = 0;
+    let activeLoansWithPaymentsCount = 0;
+
+    for (const loan of customerLoans) {
+      const loanCompletedPayments = this.payments.filter(
+        (p) => p.loanId === loan.id && p.status === 'COMPLETED'
+      );
+      const loanInsts = this.installments.filter((i) => i.loanId === loan.id);
+      const hasMigratedPaperPaid =
+        isMigratedLoan(loan) && loanInsts.some((i) => (i.paidAmount || 0) > 0);
+
+      if (loan.status === 'PAID' || loan.status === 'RENEWED' || hasMigratedPaperPaid) {
+        paidLoansCount++;
+      }
+
+      if (
+        (loan.status === 'ACTIVE' || loan.status === 'DEFAULTED') &&
+        (loanCompletedPayments.length > 0 || hasMigratedPaperPaid || Boolean(loan.previousLoanId))
+      ) {
+        activeLoansWithPaymentsCount++;
+      }
+    }
+
+    const completedPaymentsCount = this.payments.filter(
+      (p) =>
+        p.status === 'COMPLETED' &&
+        (p.customerId === customerId || customerLoanIds.has(p.loanId))
+    ).length;
+
+    const renewalsCount = this.renewals.filter(
+      (r) =>
+        r.customerId === customerId ||
+        customerLoanIds.has(r.previousLoanId) ||
+        customerLoanIds.has(r.newLoanId)
+    ).length;
+
+    return {
+      hasHistory: paidLoansCount > 0 || completedPaymentsCount > 0 || renewalsCount > 0,
+      paidLoansCount,
+      completedPaymentsCount,
+      renewalsCount,
+      activeLoansWithPaymentsCount,
+    };
+  }
+
+  /**
+   * Eliminar o Archivar Cliente del Directorio y la Ruta.
+   *
+   * Regla contable inmutable:
+   * - Si el cliente tiene historial financiero consolidado (créditos pagados/renovados,
+   *   cartulinas migradas cobradas o pagos aplicados), JAMÁS se borra físicamente su historial:
+   *   se archiva como `INACTIVE` y se anulan únicamente créditos activos sin abonos,
+   *   preservando intacta la Base en oficina y los cierres diarios cerrados.
+   * - Si es un cliente nuevo sin historial consolidado ni abonos, se elimina por completo
+   *   y se devuelve el 100% del desembolso a la Base en oficina.
    */
   public async deleteCustomer(
     customerId: string,
     force: boolean = true,
     adminPassword?: string,
     callerRole?: UserRole
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{
+    success: boolean;
+    message: string;
+    mode?: 'ARCHIVED_HISTORY_PRESERVED' | 'HARD_DELETED';
+    cancelledLoanIds?: string[];
+  }> {
     if (
       callerRole &&
       callerRole !== 'ADMIN' &&
@@ -3393,8 +3510,86 @@ class LocalStore {
       throw new Error('El cliente no fue encontrado en el sistema.');
     }
     const customer = this.customers[customerIndex];
-
+    const historyCheck = this.hasCustomerHistoricalFinancials(customerId);
     const customerLoans = this.loans.filter((l) => l.customerId === customerId);
+    const activeLoans = customerLoans.filter(
+      (l) => l.status === 'ACTIVE' || l.status === 'DEFAULTED'
+    );
+
+    if (historyCheck.hasHistory) {
+      if (historyCheck.activeLoansWithPaymentsCount > 0) {
+        throw new Error(
+          'Este cliente tiene un crédito activo con abonos o renovación registrada. Anule/reverse primero los abonos del crédito activo antes de archivar al cliente.'
+        );
+      }
+
+      const todayStr = this.activeSession?.date || getLocalTodayStr();
+      const actorUserId =
+        this.users.find((u) => u.role === 'ADMIN' || u.role === 'SUPER_ADMIN')?.id ||
+        customer.assignedCollectorId ||
+        'usr-adm-1';
+      const cancelledLoanIds: string[] = [];
+
+      // Anular limpiamente únicamente créditos activos sin abonos, reintegrando su desembolso exacto
+      for (const activeLoan of activeLoans) {
+        await this.cancelLoan({
+          loanId: activeLoan.id,
+          reason: `Anulación automática al archivar cliente ${customer.fullName}`,
+          userRole: callerRole || 'ADMIN',
+          userId: actorUserId,
+          todayStr,
+        });
+        cancelledLoanIds.push(activeLoan.id);
+      }
+
+      const nowIso = new Date().toISOString();
+      const archivedCustomer: Customer = {
+        ...customer,
+        status: 'INACTIVE',
+        updatedAt: nowIso,
+      };
+      const latestIdx = this.customers.findIndex((c) => c.id === customerId);
+      if (latestIdx !== -1) {
+        this.customers[latestIdx] = archivedCustomer;
+      }
+
+      // Depurar únicamente promesas y visitas pendientes; conservar intactos pagos, créditos pagados y movimientos históricos
+      this.promises = this.promises.filter((pr) => pr.customerId !== customerId);
+      this.nonPaymentVisits = this.nonPaymentVisits.filter((np) => np.customerId !== customerId);
+
+      const archiveAudit: AuditLog = {
+        id: `audit-${Date.now()}-arch`,
+        userId: actorUserId,
+        timestamp: nowIso,
+        entity: 'CUSTOMER',
+        entityId: customer.id,
+        action: 'UPDATE',
+        previousValue: JSON.stringify({ status: customer.status }),
+        newValue: JSON.stringify({ status: 'INACTIVE', cancelledLoanIds }),
+        reason: `Baja lógica de cliente ${customer.fullName} preservando historial financiero (${historyCheck.paidLoansCount} crédito(s) histórico(s), ${historyCheck.completedPaymentsCount} abono(s) protegido(s)).`,
+      };
+      this.auditLogs.unshift(archiveAudit);
+
+      await Promise.all([
+        safeStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(this.customers)),
+        safeStorage.setItem(STORAGE_KEYS.PROMISES, JSON.stringify(this.promises)),
+        safeStorage.setItem(STORAGE_KEYS.NON_PAYMENT_VISITS, JSON.stringify(this.nonPaymentVisits)),
+        safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+      ]);
+
+      this.notify();
+      const extraLoanMsg =
+        cancelledLoanIds.length > 0
+          ? ` Se anuló ${cancelledLoanIds.length} crédito(s) sin abonos devolviendo su desembolso a la Base.`
+          : '';
+      return {
+        success: true,
+        mode: 'ARCHIVED_HISTORY_PRESERVED',
+        cancelledLoanIds,
+        message: `Cliente ${customer.fullName} archivado.${extraLoanMsg} Su historial pagado y tu Base en oficina quedaron intactos.`,
+      };
+    }
+
     const customerLoanIds = new Set(customerLoans.map((l) => l.id));
     const customerPaymentIds = new Set(
       this.payments
@@ -3421,7 +3616,7 @@ class LocalStore {
       entityId: customer.id,
       action: 'DELETE',
       previousValue: JSON.stringify(customer),
-      reason: `Eliminación de cliente ${customer.fullName} (${customerLoans.length} crédito(s) saneado(s)).`,
+      reason: `Eliminación de cliente ${customer.fullName} (${customerLoans.length} crédito(s) sin historial pagado saneado(s)).`,
     };
     this.auditLogs.unshift(audit);
 
@@ -3483,7 +3678,12 @@ class LocalStore {
     ]);
 
     this.notify();
-    return { success: true, message: `Cliente ${customer.fullName} eliminado exitosamente.` };
+    return {
+      success: true,
+      mode: 'HARD_DELETED',
+      cancelledLoanIds: Array.from(customerLoanIds),
+      message: `Cliente ${customer.fullName} eliminado exitosamente.`,
+    };
   }
 
   public async updateCustomer(
@@ -3591,7 +3791,7 @@ class LocalStore {
     const netDisbursed = isMigration ? 0 : Math.max(0, summary.principal - paperworkFee);
 
     const loanId = `loan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const loanNumber = `#00${101 + this.loans.length}`;
+    const loanNumber = this.getNextLoanNumber();
     const routeId = params.routeId || customer.routeId || this.routes[0]?.id || '';
     const collectorId =
       params.collectorId ||
@@ -3866,7 +4066,7 @@ class LocalStore {
     );
 
     const newLoanId = `loan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const newLoanNumber = `#00${101 + this.loans.length}`;
+    const newLoanNumber = this.getNextLoanNumber();
     const newInstallments = generateInstallments(
       newLoanId,
       summary,
@@ -5560,6 +5760,47 @@ class LocalStore {
     if (loan.status === 'CANCELLED') {
       throw new Error('Este crédito ya se encuentra anulado.');
     }
+    if (loan.status === 'PAID' || loan.status === 'RENEWED') {
+      throw new Error('No se puede anular un crédito ya pagado o renovado.');
+    }
+    if (loan.previousLoanId) {
+      throw new Error(
+        'Este crédito proviene de una renovación y requiere corrección contable de ambos contratos.'
+      );
+    }
+
+    const completedPaymentsOnLoan = this.payments.filter(
+      (p) => p.loanId === loan.id && p.status === 'COMPLETED'
+    );
+    if (completedPaymentsOnLoan.length > 0) {
+      throw new Error(
+        `El crédito tiene ${completedPaymentsOnLoan.length} abono(s) aplicado(s). Reversa primero los abonos antes de anular el crédito.`
+      );
+    }
+
+    const isMigrated = Boolean(
+      loan.notes?.startsWith('Migrado de cartulina física') ||
+        loan.notes?.startsWith('Migrado de cartulina fisica')
+    );
+    const loanInsts = this.installments.filter((i) => i.loanId === loan.id);
+    if (isMigrated && loanInsts.some((i) => (i.paidAmount || 0) > 0)) {
+      throw new Error(
+        'No se puede anular una cartulina migrada con cuotas ya cobradas en papel porque afectaría la Base histórica.'
+      );
+    }
+
+    const loanDateStr = (loan.createdAt || loan.startDate || '').slice(0, 10);
+    if (
+      !isMigrated &&
+      loanDateStr &&
+      this.settlements.some(
+        (s) => s.routeId === loan.routeId && s.status === 'SETTLED' && s.date === loanDateStr
+      )
+    ) {
+      throw new Error(
+        `No se puede anular este crédito porque la jornada ${loanDateStr} ya fue liquidada y cerrada.`
+      );
+    }
 
     const updatedLoan: Loan = {
       ...loan,
@@ -5579,30 +5820,51 @@ class LocalStore {
         : inst
     );
 
-    // Revertir salida de caja por el desembolso anulado
-    const isPaperworkEnabled = this.officeConfig.paperworkFeeEnabled ?? true;
-    const paperworkFee = isPaperworkEnabled
-      ? calculatePaperworkFee(loan.principal, {
-          rate: this.officeConfig.paperworkRate || 5000,
-          base: 100000,
-          calculationMode: 'PROPORTIONAL',
-        })
-      : 0;
-    const netDisbursedToRestore = Math.max(0, loan.principal - paperworkFee);
+    // Revertir salida de caja por el desembolso anulado (exacto al movimiento original, sin inventar efectivo en migraciones)
+    const alreadyHasCancelMov = this.cashMovements.some(
+      (cm) => cm.category === 'LOAN_CANCELLATION' && cm.referenceId === loan.id
+    );
+    if (!isMigrated && !alreadyHasCancelMov) {
+      const originalDisbMov = this.cashMovements.find(
+        (cm) =>
+          cm.type === 'EXPENSE' &&
+          cm.category === 'LOAN_DISBURSEMENT' &&
+          cm.referenceId === loan.id
+      );
+      let netDisbursedToRestore: number;
+      if (originalDisbMov && Number.isFinite(originalDisbMov.amount)) {
+        netDisbursedToRestore = Math.max(0, originalDisbMov.amount);
+      } else {
+        const isPaperworkEnabled = this.officeConfig.paperworkFeeEnabled ?? true;
+        const paperworkFee = isPaperworkEnabled
+          ? calculatePaperworkFee(loan.principal, {
+              rate: this.officeConfig.paperworkRate || 5000,
+              base: 100000,
+              calculationMode: 'PROPORTIONAL',
+            })
+          : 0;
+        netDisbursedToRestore = Math.max(0, loan.principal - paperworkFee);
+      }
 
-    const cancelMovement: CashMovement = {
-      id: `csm-can-${Date.now()}`,
-      routeId: loan.routeId,
-      collectorId: params.userId,
-      sessionId: this.activeSession?.id,
-      type: 'INCOME',
-      category: 'LOAN_CANCELLATION',
-      amount: netDisbursedToRestore,
-      referenceId: loan.id,
-      description: `Reintegro a caja por anulación de crédito ${loan.loanNumber}: ${cleanReason}`,
-      createdAt: `${params.todayStr}T${new Date().toTimeString().split(' ')[0]}Z`,
-    };
-    this.cashMovements.unshift(cancelMovement);
+      if (netDisbursedToRestore > 0) {
+        const cancelMovement: CashMovement = {
+          id: `csm-can-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          routeId: loan.routeId,
+          collectorId: params.userId,
+          sessionId: this.activeSession?.id,
+          type: 'INCOME',
+          category: 'LOAN_CANCELLATION',
+          amount: netDisbursedToRestore,
+          referenceId: loan.id,
+          description: `Reintegro a caja por anulación de crédito ${loan.loanNumber}: ${cleanReason}`,
+          createdAt: `${params.todayStr} ${new Date().toLocaleTimeString('es-CO', {
+            hour12: false,
+            timeZone: 'America/Bogota',
+          })}`,
+        };
+        this.cashMovements.unshift(cancelMovement);
+      }
+    }
 
     const audit: AuditLog = {
       id: `audit-can-loan-${Date.now()}`,

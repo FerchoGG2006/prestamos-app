@@ -27,8 +27,10 @@ import {
   Eye,
   Edit3,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react-native';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
+import { localStore } from '../../infrastructure/storage/local-store';
 
 interface CustomerOptionsModalProps {
   visible: boolean;
@@ -44,6 +46,7 @@ interface CustomerOptionsModalProps {
   onPromiseLoan?: (customer: Customer, loan: Loan) => void;
   onNonPayment?: (customer: Customer, loan: Loan) => void;
   onRenewLoan?: (customer: Customer, loan: Loan) => void;
+  onCancelLoan?: (customer: Customer, loan: Loan) => void;
   onDeleteCustomer?: (customer: Customer, force?: boolean) => void;
 }
 
@@ -61,10 +64,21 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
   onPromiseLoan,
   onNonPayment,
   onRenewLoan,
+  onCancelLoan,
   onDeleteCustomer,
 }) => {
   const insets = useSafeAreaInsets();
   if (!customer) return null;
+
+  const canSafelyCancelActiveLoan = Boolean(
+    isAdmin &&
+      activeLoan &&
+      onCancelLoan &&
+      (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED') &&
+      !activeLoan.previousLoanId &&
+      !localStore.getPayments().some((p) => p.loanId === activeLoan.id && p.status === 'COMPLETED')
+  );
+  const customerHasPaidHistory = localStore.hasCustomerHistoricalFinancials(customer.id).hasHistory;
 
   const handleCall = () => {
     if (!customer.phone) {
@@ -424,7 +438,37 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
               </TouchableOpacity>
             )}
 
-            {/* Opción: Eliminar Cliente (DANGER) - EXCLUSIVO PARA ADMINISTRADOR */}
+            {/* Opción: Anular Crédito sin abonos (EXCLUSIVO ADMIN) — corrige modalidad/monto sin borrar al cliente */}
+            {canSafelyCancelActiveLoan && activeLoan && onCancelLoan && (
+              <>
+                <View style={styles.dangerDivider} />
+                <TouchableOpacity
+                  style={styles.optionItem}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    onClose();
+                    setTimeout(() => {
+                      onCancelLoan(customer, activeLoan);
+                    }, Platform.OS === 'web' ? 50 : 280);
+                  }}
+                >
+                  <View style={[styles.optionIconBox, { backgroundColor: '#fff7ed' }]}>
+                    <RotateCcw size={20} color="#c2410c" />
+                  </View>
+                  <View style={styles.optionTextBox}>
+                    <Text style={[styles.optionTitle, { color: '#9a3412' }]}>
+                      Anular Crédito ({activeLoan.loanNumber})
+                    </Text>
+                    <Text style={styles.optionSubtitle}>
+                      Cancela solo este crédito sin abonos y devuelve el desembolso a tu Base (conserva cliente e historial)
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color="#ea580c" />
+                </TouchableOpacity>
+              </>
+            )}
+
+            {/* Opción: Eliminar / Archivar Cliente (DANGER) - EXCLUSIVO PARA ADMINISTRADOR */}
             {onDeleteCustomer && (
               <>
                 <View style={styles.dangerDivider} />
@@ -437,9 +481,13 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
                     <Trash2 size={20} color="#dc2626" />
                   </View>
                   <View style={styles.optionTextBox}>
-                    <Text style={styles.dangerOptionTitle}>Eliminar Cliente</Text>
+                    <Text style={styles.dangerOptionTitle}>
+                      {customerHasPaidHistory ? 'Archivar Cliente' : 'Eliminar Cliente'}
+                    </Text>
                     <Text style={styles.dangerOptionSubtitle}>
-                      Remover cliente del directorio y la ruta (Requiere permisos de Administrador)
+                      {customerHasPaidHistory
+                        ? 'Oculta el cliente de la ruta protegiendo su historial pagado y tu Base en oficina'
+                        : 'Remover cliente sin historial previo del directorio y la ruta'}
                     </Text>
                   </View>
                   <ChevronRight size={18} color="#ef4444" />

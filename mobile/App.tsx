@@ -149,6 +149,8 @@ import { LoginView } from './src/presentation/views/auth/LoginView';
 import { PublicReceiptView } from './src/presentation/views/public/PublicReceiptView';
 import { safeStorage } from './src/infrastructure/storage/local-store';
 import { cloudSyncEngine } from './src/infrastructure/sync/cloud-sync';
+import { supabaseSyncService } from './src/infrastructure/sync/supabase-client';
+import { formatCOP } from './src/core/config/business-rules';
 import { RouteSkeletonLoader } from './src/presentation/components/SkeletonLoader';
 import { useDebouncedValue } from './src/presentation/hooks/useDebouncedValue';
 import { perfMonitor } from './src/infrastructure/telemetry/perf-monitor';
@@ -770,6 +772,42 @@ function MainApp({
     }
   };
 
+  const handleCancelUnpaidLoan = (customer: Customer, loan: Loan) => {
+    if (userRole !== 'ADMIN') return;
+    Alert.alert(
+      `¿Anular Crédito ${loan.loanNumber}?`,
+      `Se anulará únicamente el crédito de ${formatCOP(loan.principal)} de ${customer.fullName} y se devolverá el desembolso a tu Base en oficina.\n\nEl cliente y su historial de créditos pagados se conservarán intactos.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Sí, Anular Crédito',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await localStore.cancelLoan({
+                loanId: loan.id,
+                reason: `Anulación de crédito ${loan.loanNumber} de ${customer.fullName} desde opciones rápidas`,
+                userRole: currentUser?.role || 'ADMIN',
+                userId: currentUser?.id || 'usr-adm-1',
+                todayStr,
+              });
+              supabaseSyncService
+                .voidOfficialReceipt('LOAN', loan.id, 'CANCELLED')
+                .catch(() => {});
+              cloudSyncEngine.syncNowIfAutoEnabled().catch(() => {});
+              syncFromStore();
+              showToast(
+                `Crédito ${loan.loanNumber} anulado. Desembolso devuelto a la Base en oficina.`
+              );
+            } catch (err: any) {
+              Alert.alert('No se pudo anular el crédito', err?.message || 'Ocurrió un error al anular el crédito.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleConfirmDeleteCustomer = async () => {
     if (!deleteCustomerModalData.customer) return;
     if (userRole !== 'ADMIN') {
@@ -785,20 +823,30 @@ function MainApp({
         undefined,
         userRole
       );
-      // Confirmar borrado definitivo en Supabase de inmediato (si no hay red, queda en cola persistente sin resucitar)
-      await cloudSyncEngine
-        .deleteCustomerInCloud(
-          targetCustomer.id,
-          `Eliminación de cliente ${targetCustomer.fullName} desde app móvil`
-        )
-        .catch(() => {});
+      if (res.mode === 'ARCHIVED_HISTORY_PRESERVED') {
+        // Baja lógica segura: conservar historial pagado y sincronizar estado INACTIVE + anulaciones limpias
+        for (const cancelledId of res.cancelledLoanIds || []) {
+          supabaseSyncService
+            .voidOfficialReceipt('LOAN', cancelledId, 'CANCELLED')
+            .catch(() => {});
+        }
+        await cloudSyncEngine.syncNowIfAutoEnabled().catch(() => {});
+      } else {
+        // Cliente sin historial pagado: confirmar borrado definitivo en Supabase de inmediato
+        await cloudSyncEngine
+          .deleteCustomerInCloud(
+            targetCustomer.id,
+            `Eliminación de cliente ${targetCustomer.fullName} desde app móvil`
+          )
+          .catch(() => {});
+      }
       setDeleteCustomerModalData({ visible: false, customer: null, activeLoan: null });
       if (detailCustomer?.id === targetCustomer.id) {
         setDetailCustomer(null);
       }
       setCustomerOptionsModalData({ visible: false, customer: null, activeLoan: null });
       syncFromStore();
-      showToast(res.message || `Cliente ${targetCustomer.fullName} eliminado exitosamente.`);
+      showToast(res.message || `Cliente ${targetCustomer.fullName} actualizado exitosamente.`);
     } catch (err: any) {
       if (Platform.OS === 'web') {
         window.alert(err?.message || 'No fue posible eliminar el cliente.');
@@ -977,12 +1025,13 @@ function MainApp({
   }, [effectiveRouteFilter, currentUser?.id, isStoreHydrating]);
 
   const fallbackRouteId = routes[0]?.id || '';
-  const routeScopedCustomers =
+  const allRouteCustomers =
     effectiveRouteFilter === 'ALL'
       ? customers
       : customers.filter((c) => (c.routeId || fallbackRouteId) === effectiveRouteFilter);
+  const routeScopedCustomers = allRouteCustomers.filter((c) => c.status !== 'INACTIVE');
 
-  const routeScopedCustomerIds = new Set(routeScopedCustomers.map((c) => c.id));
+  const routeScopedCustomerIds = new Set(allRouteCustomers.map((c) => c.id));
   const routeScopedLoans =
     effectiveRouteFilter === 'ALL'
       ? loans
@@ -1123,6 +1172,7 @@ function MainApp({
     activeRouteLabel,
     onOpenRouteSelector: isAdminUser ? () => setRouteSelectorVisible(true) : undefined,
     onOpenCapitalConfig: () => openOfficeConfig('CAPITAL'),
+    onCancelLoan: isAdminUser ? handleCancelUnpaidLoan : undefined,
     onDeleteCustomer: isAdminUser ? handleDeleteCustomer : undefined,
     onEditCustomer: handleOpenEditCustomer,
     onNewLoanForCustomer: canCreateLoans ? handleOpenNewLoanForCustomer : undefined,
@@ -1342,7 +1392,7 @@ function MainApp({
           />
         ) : collectorTab === 'HISTORIAL' ? (
           <CreditHistoryView
-            customers={routeScopedCustomers}
+            customers={allRouteCustomers}
             loans={routeScopedLoans}
             installments={installments}
             payments={routeScopedPayments}
@@ -2409,6 +2459,7 @@ function MainApp({
           setNonPaymentModalData({ visible: true, customer: c, loan })
         }
         isAdmin={userRole === 'ADMIN'}
+        onCancelLoan={userRole === 'ADMIN' ? handleCancelUnpaidLoan : undefined}
         onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
       />
 

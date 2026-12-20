@@ -3078,6 +3078,7 @@ public class DesktopCloudSyncService {
             case "RENEWAL_DISBURSEMENT", "DESEMBOLSO_RENOVACION" -> "DESEMBOLSO_RENOVACION";
             case "EXPENSE", "GASTO_RUTA" -> "GASTO_RUTA";
             case "RECAUDO_OFICINA", "RETIRO_OFICINA" -> "RETIRO_OFICINA";
+            case "LOAN_CANCELLATION", "ANULACION_CREDITO" -> "ANULACION_CREDITO";
             default -> cat.trim().toUpperCase();
         };
     }

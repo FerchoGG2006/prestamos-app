@@ -356,9 +356,10 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   const debouncedCustomerSearch = useDebouncedValue(customerSearch, 180);
 
   const filteredCustomers = useMemo(() => {
+    const activeCustomers = customers.filter((c) => c.status !== 'INACTIVE');
     const q = debouncedCustomerSearch.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter((c) => {
+    if (!q) return activeCustomers;
+    return activeCustomers.filter((c) => {
       return (
         c.fullName?.toLowerCase().includes(q) ||
         c.documentNumber?.toLowerCase().includes(q) ||

@@ -40,6 +40,9 @@ export const ConfirmDeleteCustomerModal: React.FC<ConfirmDeleteCustomerModalProp
   const pendingBalance = activeLoan
     ? localStore.getInstallmentsByLoanId(activeLoan.id).reduce((s, i) => s + i.pendingAmount, 0) || (activeLoan.totalAgreed || 0)
     : 0;
+  const historyInfo = localStore.hasCustomerHistoricalFinancials(customer.id);
+  const willArchiveInsteadOfDelete = historyInfo.hasHistory;
+  const hasBlockedActiveLoan = historyInfo.activeLoansWithPaymentsCount > 0;
 
   return (
     <Modal
@@ -74,9 +77,13 @@ export const ConfirmDeleteCustomerModal: React.FC<ConfirmDeleteCustomerModalProp
           </View>
 
           {/* Título y Subtítulo */}
-          <Text style={styles.modalTitle}>¿Eliminar Cliente?</Text>
+          <Text style={styles.modalTitle}>
+            {willArchiveInsteadOfDelete ? '¿Archivar Cliente?' : '¿Eliminar Cliente?'}
+          </Text>
           <Text style={styles.modalSubtitle}>
-            Esta acción removerá a este cliente permanentemente del directorio y del recorrido de cobro.
+            {willArchiveInsteadOfDelete
+              ? 'Este cliente tiene historial financiero pagado. Se ocultará de la ruta y del directorio conservando intactos sus créditos pagados y tu Base en oficina.'
+              : 'Esta acción removerá a este cliente sin historial previo del directorio y del recorrido de cobro.'}
           </Text>
 
           {/* Tarjeta Resumen del Cliente */}
@@ -93,6 +100,18 @@ export const ConfirmDeleteCustomerModal: React.FC<ConfirmDeleteCustomerModalProp
               </Text>
             ) : null}
 
+            {/* Protección de historial financiero */}
+            {willArchiveInsteadOfDelete && (
+              <View style={styles.historyProtectedBox}>
+                <Text style={styles.historyProtectedTitle}>
+                  Historial y Base en oficina protegidos
+                </Text>
+                <Text style={styles.historyProtectedText}>
+                  Se conservarán {historyInfo.paidLoansCount} crédito(s) histórico(s) y {historyInfo.completedPaymentsCount} abono(s) ya cobrado(s) para que la Base en oficina jamás se descuadre.
+                </Text>
+              </View>
+            )}
+
             {/* Alerta de crédito activo si aplica */}
             {hasActive && (
               <View style={styles.activeLoanWarningBox}>
@@ -103,8 +122,10 @@ export const ConfirmDeleteCustomerModal: React.FC<ConfirmDeleteCustomerModalProp
                   </Text>
                 </View>
                 <Text style={styles.activeLoanWarningText}>
-                  Saldo pendiente: <Text style={{ fontWeight: '800' }}>{formatCOP(pendingBalance)}</Text>.
-                  Al eliminar el cliente, el crédito se archivará como cancelado y la cartera en calle se reducirá automáticamente.
+                  Saldo pendiente: <Text style={{ fontWeight: '800' }}>{formatCOP(pendingBalance)}</Text>.{' '}
+                  {hasBlockedActiveLoan
+                    ? 'Este crédito ya tiene abonos o renovación: primero debes reversar los abonos antes de archivar al cliente.'
+                    : 'Como no tiene abonos, este crédito se anulará automáticamente y devolverá el 100% de su desembolso a la Base en oficina.'}
                 </Text>
               </View>
             )}
@@ -143,7 +164,9 @@ export const ConfirmDeleteCustomerModal: React.FC<ConfirmDeleteCustomerModalProp
               ) : (
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <Trash2 size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.deleteBtnText}>Sí, Eliminar</Text>
+                  <Text style={styles.deleteBtnText}>
+                    {willArchiveInsteadOfDelete ? 'Sí, Archivar' : 'Sí, Eliminar'}
+                  </Text>
                 </View>
               )}
             </TouchableOpacity>
@@ -234,6 +257,27 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#94A3B8',
     marginTop: 2,
+  },
+  historyProtectedBox: {
+    marginTop: 10,
+    backgroundColor: '#ECFDF5',
+    borderRadius: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  historyProtectedTitle: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#065F46',
+    marginBottom: 3,
+  },
+  historyProtectedText: {
+    fontFamily: FONT_FAMILY,
+    fontSize: 11.5,
+    color: '#047857',
+    lineHeight: 16,
   },
   activeLoanWarningBox: {
     marginTop: 10,

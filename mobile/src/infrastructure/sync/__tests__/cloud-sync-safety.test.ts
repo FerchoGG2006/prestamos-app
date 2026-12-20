@@ -857,7 +857,8 @@ export const cloudSyncSafetyTests = (async () => {
       }
       assert.equal(collectorBlocked, true, 'COBRADOR no debe poder eliminar clientes');
 
-      //       2) ADMIN elimina cliente -> limpia caja (incluyendo pago) + encola lápida -> mergeCloudPortfolio NO lo resucita
+      //       2) ADMIN no puede borrar físicamente un cliente con abono activo; tras reversar el abono,
+      //          ADMIN elimina cliente -> limpia caja (desembolso + pago reversado) + encola lápida -> mergeCloudPortfolio NO lo resucita
       const origDeleteCust = supabaseSyncService.deleteCustomerCompletely.bind(supabaseSyncService);
       try {
         const deletedLoan = await localStore.createLoan({
@@ -882,7 +883,28 @@ export const cloudSyncSafetyTests = (async () => {
           'El pago debe haber creado movimiento de caja asociado'
         );
 
-        await localStore.deleteCustomer('cust-plancha-keep', true, undefined, 'ADMIN');
+        let blockedWithActivePayment = false;
+        try {
+          await localStore.deleteCustomer('cust-plancha-keep', true, undefined, 'ADMIN');
+        } catch {
+          blockedWithActivePayment = true;
+        }
+        assert.equal(
+          blockedWithActivePayment,
+          true,
+          'No se debe permitir borrar un cliente con abono activo sin reversar primero el abono'
+        );
+
+        await localStore.reversePayment({
+          paymentId: recordedPay.payment.id,
+          reason: 'Reverso previo a borrado de cliente equivocado',
+          userRole: 'ADMIN',
+          userId: 'usr-adm-1',
+          todayStr: '2026-11-28',
+        });
+
+        const delCustRes = await localStore.deleteCustomer('cust-plancha-keep', true, undefined, 'ADMIN');
+        assert.equal(delCustRes.mode, 'HARD_DELETED', 'Sin abonos completados ni historial pagado debe eliminar definitivamente');
         assert.equal(
           localStore.getCustomers().some((c) => c.id === 'cust-plancha-keep'),
           false,

@@ -591,4 +591,18 @@ class DesktopCloudSyncServiceTest {
             settingRepository.flush();
         }
     }
+
+    @Test
+    void mapsLoanCancellationCategoryDeterministicallyBetweenCloudAndDesktop() {
+        assertEquals(
+                "ANULACION_CREDITO",
+                DesktopCloudSyncService.mapCashCategoryToDesktop("LOAN_CANCELLATION", "loan-1", java.util.Set.of()),
+                "LOAN_CANCELLATION remoto debe mapear explícitamente a ANULACION_CREDITO en Escritorio"
+        );
+        assertEquals(
+                "LOAN_CANCELLATION",
+                DesktopCloudSyncService.mapCashCategoryToCloud("ANULACION_CREDITO"),
+                "ANULACION_CREDITO local debe mapear a LOAN_CANCELLATION en la nube"
+        );
+    }
 }

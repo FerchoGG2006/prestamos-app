@@ -51,5 +51,6 @@ require(path.join(__dirname, '../src/core/domain/__tests__/calculator.test.ts'))
   await require(path.join(__dirname, '../src/core/utils/__tests__/vendor-support.test.ts')).vendorSupportTests;
   await require(path.join(__dirname, '../src/core/utils/__tests__/fintech-tier1-hardening.test.ts')).fintechTier1HardeningTests;
   await require(path.join(__dirname, '../src/core/utils/__tests__/route-sheet-pdf.test.ts')).routeSheetPdfTests;
+  await require(path.join(__dirname, '../src/infrastructure/storage/__tests__/customer-delete-history-protection.test.ts')).customerDeleteHistoryProtectionTests;
   require(path.join(__dirname, './test-ios-webclip.cjs'));
 })().catch(error => { console.error(error); process.exitCode = 1; });
