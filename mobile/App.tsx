@@ -463,6 +463,8 @@ function MainApp({
   const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   // Rol activo (Cobrador vs Administrador / Supervisor / Dueño) - Audio 1
+  const isCollectorRole = (role?: string): boolean =>
+    role === 'COBRADOR' || role === 'COLLECTOR';
   const [userRole, setUserRole] = useState<'COBRADOR' | 'ADMIN'>('COBRADOR');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('ALL');
 
@@ -929,9 +931,9 @@ function MainApp({
           const found = allUsers.find((u) => u.id === savedUserId);
           if (found) {
             setCurrentUser(found);
-            setUserRole(found.role === 'COBRADOR' ? 'COBRADOR' : 'ADMIN');
+            setUserRole(isCollectorRole(found.role) ? 'COBRADOR' : 'ADMIN');
             setCollectorTab('HOME');
-            if (found.role === 'COBRADOR') {
+            if (isCollectorRole(found.role)) {
               const assignedRoute = localStore
                 .getRoutes()
                 .find(
@@ -968,9 +970,9 @@ function MainApp({
 
   const handleLoginSuccess = async (user: User, remember: boolean) => {
     setCurrentUser(user);
-    setUserRole(user.role === 'COBRADOR' ? 'COBRADOR' : 'ADMIN');
+    setUserRole(isCollectorRole(user.role) ? 'COBRADOR' : 'ADMIN');
     setCollectorTab('HOME');
-    if (user.role === 'COBRADOR') {
+    if (isCollectorRole(user.role)) {
       const assignedRoute = localStore
         .getRoutes()
         .find(
@@ -993,6 +995,7 @@ function MainApp({
     const canOpenInitialLoan =
       user.role === 'ADMIN' ||
       user.role === 'SUPER_ADMIN' ||
+      user.role === 'SUPERVISOR' ||
       localStore.getOfficeConfig().allowRouteNewLoans !== false;
     if (localStore.getCustomers().length === 0 && canOpenInitialLoan) {
       setNewLoanModalVisible(true);
@@ -1426,6 +1429,8 @@ function MainApp({
             onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
             onEditCustomer={handleOpenEditCustomer}
             onNewLoan={canCreateLoans ? handleOpenNewLoanForCustomer : undefined}
+            onEditUnpaidLoan={userRole === 'ADMIN' ? handleOpenEditUnpaidLoan : undefined}
+            onRescheduleLoan={userRole === 'ADMIN' ? handleOpenRescheduleLoan : undefined}
           />
         ) : collectorTab === 'HISTORIAL' ? (
           <CreditHistoryView
@@ -2685,7 +2690,7 @@ function MainApp({
             <View style={styles.lockUserInfo}>
               <ShieldCheck size={14} color={COLORS.primary} style={{ marginRight: 6 }} />
               <Text style={styles.lockUserText}>
-                {currentUser?.name} • {currentUser?.role === 'ADMIN' ? 'Administración' : 'Cobrador'}
+                {currentUser?.name} • {isCollectorRole(currentUser?.role) ? 'Cobrador' : 'Administración'}
               </Text>
             </View>
 

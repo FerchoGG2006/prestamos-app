@@ -1,9 +1,9 @@
 import * as Updates from 'expo-updates';
-import { Alert, Platform, Linking } from 'react-native';
+import { Alert, AppState, Platform, Linking } from 'react-native';
 
 export const CURRENT_APP_VERSION = '1.2.18';
 export const CURRENT_VERSION_CODE = 20;
-export const OTA_PATCH_VERSION = '1.2.42';
+export const OTA_PATCH_VERSION = '1.2.43';
 export const OTA_BUILD_DATE = '2026-12-23';
 export const WEB_BUILD_LABEL = `web ${OTA_PATCH_VERSION} (${OTA_BUILD_DATE})`;
 
@@ -83,13 +83,20 @@ export function startWebAutoUpdater(): void {
 
 let nativeOtaAutoUpdaterStarted = false;
 /**
- * Auto-actualizador OTA periódico para dispositivos Android/iOS instalados con APK/IPA:
- * Verifica en segundo plano cada 10 minutos para que teléfonos que no se cierran
- * durante toda la jornada también reciban parches OTA automáticamente.
+ * Auto-actualizador OTA periódico + regreso a primer plano para dispositivos Android/iOS instalados con APK/IPA:
+ * Verifica al volver a la app y en segundo plano cada 10 minutos para que teléfonos que no se cierran
+ * durante toda la jornada también reciban parches OTA automáticamente en todas las oficinas.
  */
 export function startNativeOtaAutoUpdater(): void {
   if (nativeOtaAutoUpdaterStarted || Platform.OS === 'web' || __DEV__) return;
   nativeOtaAutoUpdaterStarted = true;
+  let lastState = AppState.currentState;
+  AppState.addEventListener('change', (nextState) => {
+    if (lastState !== 'active' && nextState === 'active') {
+      checkAndDownloadUpdate(true).catch(() => {});
+    }
+    lastState = nextState;
+  });
   setInterval(() => {
     checkAndDownloadUpdate(true).catch(() => {});
   }, 10 * 60 * 1000);

@@ -84,6 +84,8 @@ interface CustomerDetailViewProps {
   onDeleteCustomer?: (customer: Customer, force?: boolean) => void;
   onEditCustomer?: (customer: Customer) => void;
   onNewLoan?: (customer: Customer, initialFrequency?: LoanFrequency, initialFixedDate?: string) => void;
+  onEditUnpaidLoan?: (customer: Customer, loan: Loan) => void;
+  onRescheduleLoan?: (customer: Customer, loan: Loan) => void;
 }
 
 export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
@@ -105,6 +107,8 @@ export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
   onDeleteCustomer,
   onEditCustomer,
   onNewLoan,
+  onEditUnpaidLoan,
+  onRescheduleLoan,
 }) => {
   const insets = useSafeAreaInsets();
   const [calendarModalVisible, setCalendarModalVisible] = useState(false);
@@ -133,6 +137,27 @@ export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
         .filter((i) => i.loanId === activeLoan.id)
         .sort((a, b) => a.installmentNumber - b.installmentNumber)
     : [];
+
+  const activeLoanHasCompletedPayment = activeLoan
+    ? payments.some((p) => p.loanId === activeLoan.id && p.status === 'COMPLETED')
+    : false;
+  const activeLoanHasPaidInstallment = activeInstallments.some((i) => (i.paidAmount || 0) > 0);
+  const canEditUnpaidActiveLoan = Boolean(
+    isAdminOrSupervisor &&
+      activeLoan &&
+      onEditUnpaidLoan &&
+      (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED') &&
+      !activeLoan.previousLoanId &&
+      !activeLoanHasCompletedPayment &&
+      !activeLoanHasPaidInstallment
+  );
+  const canRescheduleActiveLoan = Boolean(
+    isAdminOrSupervisor &&
+      activeLoan &&
+      onRescheduleLoan &&
+      (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED') &&
+      activeInstallments.some((i) => i.pendingAmount > 0)
+  );
 
   const totalBorrowed = customerLoans.reduce((sum, l) => sum + l.principal, 0);
   const totalPaid = payments
@@ -849,6 +874,52 @@ export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
                   Enviar Estado de Cuenta por WhatsApp
                 </Text>
               </TouchableOpacity>
+
+              {canEditUnpaidActiveLoan && activeLoan && onEditUnpaidLoan && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: '#f0fdfa',
+                    borderWidth: 1,
+                    borderColor: '#99f6e4',
+                    borderRadius: 10,
+                    paddingVertical: 9,
+                    paddingHorizontal: 12,
+                  }}
+                  onPress={() => onEditUnpaidLoan(customer, activeLoan)}
+                  activeOpacity={0.75}
+                >
+                  <Edit3 size={14} color="#0f766e" style={{ marginRight: 5 }} />
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f766e' }}>
+                    Editar Crédito
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {canRescheduleActiveLoan && activeLoan && onRescheduleLoan && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: '#eef2ff',
+                    borderWidth: 1,
+                    borderColor: '#c7d2fe',
+                    borderRadius: 10,
+                    paddingVertical: 9,
+                    paddingHorizontal: 12,
+                  }}
+                  onPress={() => onRescheduleLoan(customer, activeLoan)}
+                  activeOpacity={0.75}
+                >
+                  <Calendar size={14} color="#3730a3" style={{ marginRight: 5 }} />
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#3730a3' }}>
+                    Reprogramar Día
+                  </Text>
+                </TouchableOpacity>
+              )}
 
               {isAdminOrSupervisor && (
                 <TouchableOpacity

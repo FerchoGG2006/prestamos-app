@@ -10,6 +10,8 @@ import com.cartera.infrastructure.persistence.repository.*;
 import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.loans.application.CreateLoanUseCase;
+import com.cartera.loans.application.EditUnpaidLoanUseCase;
+import com.cartera.loans.application.RescheduleLoanDueDatesUseCase;
 import com.cartera.payments.application.RecordPaymentUseCase;
 import com.cartera.payments.application.ReversePaymentUseCase;
 import com.cartera.renewals.application.RenewLoanUseCase;
@@ -71,8 +73,33 @@ public class Customer360Dialog extends Stage {
             FollowUpService followUpService,
             AttachmentService attachmentService,
             CustomerLifecycleService customerLifecycleService,
-            CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase
-    ) {}
+            CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase,
+            EditUnpaidLoanUseCase editUnpaidLoanUseCase,
+            RescheduleLoanDueDatesUseCase rescheduleLoanDueDatesUseCase,
+            java.util.function.Function<String, BigDecimal> routeBaseLookup
+    ) {
+        public Services(
+                CustomerRepository customerRepository,
+                LoanRepository loanRepository,
+                InstallmentRepository installmentRepository,
+                PaymentRepository paymentRepository,
+                RouteRepository routeRepository,
+                SystemSettingRepository settingRepository,
+                RecordPaymentUseCase recordPaymentUseCase,
+                ReversePaymentUseCase reversePaymentUseCase,
+                CreateLoanUseCase createLoanUseCase,
+                RenewLoanUseCase renewLoanUseCase,
+                FollowUpService followUpService,
+                AttachmentService attachmentService,
+                CustomerLifecycleService customerLifecycleService,
+                CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase
+        ) {
+            this(customerRepository, loanRepository, installmentRepository, paymentRepository, routeRepository,
+                    settingRepository, recordPaymentUseCase, reversePaymentUseCase, createLoanUseCase, renewLoanUseCase,
+                    followUpService, attachmentService, customerLifecycleService, createCustomerWithLoanUseCase,
+                    null, null, null);
+        }
+    }
 
     private final String customerId;
     private final Services services;
@@ -106,6 +133,8 @@ public class Customer360Dialog extends Stage {
     private final Button btnWhatsApp = new Button("WhatsApp Estado");
     private final Button btnMap = new Button("Mapa");
     private final Button btnEdit = new Button("Editar Datos");
+    private final Button btnEditLoan = new Button("Editar Crédito");
+    private final Button btnRescheduleLoan = new Button("Reprogramar Fechas");
 
     private final ComboBox<LoanEntity> cmbLoans = new ComboBox<>();
     private final TabPane tabPane = new TabPane();
@@ -246,7 +275,17 @@ public class Customer360Dialog extends Stage {
         btnEdit.getStyleClass().add("btn-secondary");
         btnEdit.setOnAction(e -> openEditCustomerDialog());
 
-        actionStrip.getChildren().addAll(btnCollect, btnRenew, btnNewLoan, btnPromise, btnNoPay, btnWhatsApp, btnMap, btnEdit);
+        btnEditLoan.setStyle("-fx-background-color: #f0fdfa; -fx-text-fill: #0f766e; -fx-border-color: #99f6e4; -fx-border-radius: 8; -fx-background-radius: 8; -fx-font-weight: bold; -fx-padding: 6 12; -fx-cursor: hand;");
+        btnEditLoan.setOnAction(e -> openEditLoanDialog(EditLoanDialog.Mode.EDIT_UNPAID));
+        btnEditLoan.setVisible(false);
+        btnEditLoan.setManaged(false);
+
+        btnRescheduleLoan.setStyle("-fx-background-color: #eef2ff; -fx-text-fill: #3730a3; -fx-border-color: #c7d2fe; -fx-border-radius: 8; -fx-background-radius: 8; -fx-font-weight: bold; -fx-padding: 6 12; -fx-cursor: hand;");
+        btnRescheduleLoan.setOnAction(e -> openEditLoanDialog(EditLoanDialog.Mode.RESCHEDULE_DATES));
+        btnRescheduleLoan.setVisible(false);
+        btnRescheduleLoan.setManaged(false);
+
+        actionStrip.getChildren().addAll(btnCollect, btnRenew, btnNewLoan, btnEditLoan, btnRescheduleLoan, btnPromise, btnNoPay, btnWhatsApp, btnMap, btnEdit);
 
         // 3. KPI Bento Strip
         HBox kpiRow = new HBox(12);
@@ -641,6 +680,13 @@ public class Customer360Dialog extends Stage {
         btnNoPay.setDisable(!hasActive || services.followUpService() == null);
         btnNewLoan.setDisable(services.createLoanUseCase() == null);
         btnEdit.setDisable(services.customerLifecycleService() == null);
+        boolean canAdminOperate = UserSessionContext.canCurrentUserReverseOrCancel();
+        boolean showEditLoan = hasActive && canAdminOperate && services.editUnpaidLoanUseCase() != null && canEditUnpaidLoan(selectedLoan);
+        boolean showRescheduleLoan = hasActive && canAdminOperate && services.rescheduleLoanDueDatesUseCase() != null;
+        btnEditLoan.setVisible(showEditLoan);
+        btnEditLoan.setManaged(showEditLoan);
+        btnRescheduleLoan.setVisible(showRescheduleLoan);
+        btnRescheduleLoan.setManaged(showRescheduleLoan);
 
         if (selectedLoan == null) {
             currentInstallments = List.of();
@@ -811,8 +857,45 @@ public class Customer360Dialog extends Stage {
         dialog.setAttachmentService(services.attachmentService());
         dialog.setInstallmentRepository(services.installmentRepository());
         dialog.setCreateCustomerWithLoanUseCase(services.createCustomerWithLoanUseCase());
+        dialog.setRouteBaseLookup(services.routeBaseLookup());
         dialog.preselectCustomer(customer.getId());
         dialog.showAndWait();
+    }
+
+    private boolean canEditUnpaidLoan(LoanEntity l) {
+        if (l == null || l.getPreviousLoanId() != null) return false;
+        if (services.paymentRepository() != null) {
+            boolean hasActivePay = services.paymentRepository().findByLoanId(l.getId()).stream()
+                    .anyMatch(p -> "APLICADO".equalsIgnoreCase(p.getStatus()) || "REGISTRADO".equalsIgnoreCase(p.getStatus()));
+            if (hasActivePay) return false;
+        }
+        if (services.installmentRepository() != null) {
+            boolean hasPaidInst = services.installmentRepository().findByLoanId(l.getId()).stream()
+                    .anyMatch(i -> i.getPaidAmount() != null && i.getPaidAmount().signum() > 0);
+            if (hasPaidInst) return false;
+        }
+        return true;
+    }
+
+    private void openEditLoanDialog(EditLoanDialog.Mode mode) {
+        if (customer == null || selectedLoan == null) return;
+        new EditLoanDialog(
+                mode,
+                selectedLoan,
+                customer.getFullName(),
+                services.createLoanUseCase(),
+                services.editUnpaidLoanUseCase(),
+                services.rescheduleLoanDueDatesUseCase(),
+                services.installmentRepository(),
+                this,
+                () -> {
+                    reloadAll();
+                    notifyParent();
+                    showFeedback(mode == EditLoanDialog.Mode.EDIT_UNPAID
+                            ? "Crédito actualizado y sincronizado."
+                            : "Fechas de cuotas reprogramadas.", false);
+                }
+        ).showAndWait();
     }
 
     private void sendWhatsAppStatement() {

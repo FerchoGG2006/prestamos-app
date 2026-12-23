@@ -216,6 +216,17 @@ public final class CarteraApplication extends Application {
         todayCollectionsView.setFollowUpService(followUpService);
         var lifecycleService = context.getBean(com.cartera.customers.application.CustomerLifecycleService.class);
         var createCustomerWithLoanUseCase = context.getBean(com.cartera.customers.application.CreateCustomerWithLoanUseCase.class);
+        var editUnpaidLoanUseCase = context.getBean(com.cartera.loans.application.EditUnpaidLoanUseCase.class);
+        var rescheduleLoanDueDatesUseCase = context.getBean(com.cartera.loans.application.RescheduleLoanDueDatesUseCase.class);
+        java.util.function.Function<String, java.math.BigDecimal> routeBaseLookup = rid -> {
+            try {
+                String scope = (rid == null || rid.isBlank()) ? "ALL" : rid;
+                var opDate = collectionsService.resolveActiveOperatingDate(scope);
+                return collectionsService.getDailyMetricsForRoute(opDate, scope).cashBalance();
+            } catch (Exception ignored) {
+                return null;
+            }
+        };
 
         this.customer360Services = new Customer360Dialog.Services(
                 customerRepository,
@@ -231,7 +242,10 @@ public final class CarteraApplication extends Application {
                 followUpService,
                 attachmentService,
                 lifecycleService,
-                createCustomerWithLoanUseCase
+                createCustomerWithLoanUseCase,
+                editUnpaidLoanUseCase,
+                rescheduleLoanDueDatesUseCase,
+                routeBaseLookup
         );
 
         loansView = new LoansView(
@@ -255,20 +269,8 @@ public final class CarteraApplication extends Application {
         loansView.setAttachmentService(attachmentService);
         loansView.setCreateCustomerWithLoanUseCase(createCustomerWithLoanUseCase);
         loansView.setOnOpenCustomer360(this::openCustomer360);
-        loansView.setEditUseCases(
-                context.getBean(com.cartera.loans.application.EditUnpaidLoanUseCase.class),
-                context.getBean(com.cartera.loans.application.RescheduleLoanDueDatesUseCase.class),
-                paymentRepository
-        );
-        loansView.setRouteBaseLookup(rid -> {
-            try {
-                String scope = (rid == null || rid.isBlank()) ? "ALL" : rid;
-                var opDate = collectionsService.resolveActiveOperatingDate(scope);
-                return collectionsService.getDailyMetricsForRoute(opDate, scope).cashBalance();
-            } catch (Exception ignored) {
-                return null;
-            }
-        });
+        loansView.setEditUseCases(editUnpaidLoanUseCase, rescheduleLoanDueDatesUseCase, paymentRepository);
+        loansView.setRouteBaseLookup(routeBaseLookup);
 
         customersView = new CustomersView(
                 customerRepository,
@@ -291,6 +293,8 @@ public final class CarteraApplication extends Application {
         customersView.setLifecycleService(lifecycleService);
         customersView.setOperationalServices(followUpService, attachmentService);
         customersView.setCreateCustomerWithLoanUseCase(createCustomerWithLoanUseCase);
+        customersView.setEditUseCases(editUnpaidLoanUseCase, rescheduleLoanDueDatesUseCase);
+        customersView.setRouteBaseLookup(routeBaseLookup);
         customersView.setOnOpenCustomer360(this::openCustomer360);
         customersView.setOnDataChanged(() -> {
             if (dashboardView != null) dashboardView.refresh();
@@ -411,6 +415,7 @@ public final class CarteraApplication extends Application {
     private com.cartera.ui.views.CreatorSupportServices creatorSupportServices;
     private java.util.concurrent.ScheduledExecutorService silentSyncExecutor;
     private java.util.concurrent.ScheduledExecutorService inactivityExecutor;
+    private java.util.concurrent.ScheduledExecutorService updateCheckExecutor;
     private final java.util.concurrent.atomic.AtomicReference<java.time.Instant> lastUserActivity =
             new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.now());
     private volatile int inactivityTimeoutMinutes = com.cartera.infrastructure.security.InactivityPolicy.DEFAULT_TIMEOUT_MINUTES;
@@ -595,12 +600,13 @@ public final class CarteraApplication extends Application {
         refreshNotificationsBadge();
         startSilentBackgroundSync();
         startInactivityMonitor();
-        checkForDesktopUpdateAsync();
+        startPeriodicDesktopUpdateCheck();
     }
 
     private void switchActiveOfficeSession(UserSession newSession) {
         if (newSession == null) return;
         stopSilentBackgroundSync();
+        stopPeriodicDesktopUpdateCheck();
         if (todayCollectionsView != null) safeRun(todayCollectionsView::clearFilters);
         if (customersView != null) safeRun(customersView::clearFilters);
         if (loansView != null) safeRun(loansView::clearFilters);
@@ -677,35 +683,54 @@ public final class CarteraApplication extends Application {
         } catch (Exception ignored) {}
     }
 
-    private void checkForDesktopUpdateAsync() {
+    private void startPeriodicDesktopUpdateCheck() {
+        stopPeriodicDesktopUpdateCheck();
         if (desktopUpdateChecker == null) return;
-        Thread t = new Thread(() -> {
-            var opt = desktopUpdateChecker.checkForUpdate();
-            if (opt.isPresent() && opt.get().updateAvailable()) {
-                var info = opt.get();
-                boolean stagedOta = false;
-                if (desktopOtaService != null
-                        && AppVersion.isOtaLauncherPresent()
-                        && info.supportsOtaForShell(AppVersion.installedShellVersion())) {
-                    var res = desktopOtaService.stageOtaUpdate(info);
-                    stagedOta = res.success();
-                }
-                final boolean finalStagedOta = stagedOta;
-                Platform.runLater(() -> {
-                    pendingUpdateInfo = info;
-                    otaStagedReady = finalStagedOta;
-                    if (btnUpdateAvailable != null) {
-                        btnUpdateAvailable.setText(finalStagedOta
-                                ? ("⬇ v" + info.latestVersion() + " lista — Reiniciar")
-                                : ("⬆ Actualizar v" + info.latestVersion()));
-                        btnUpdateAvailable.setVisible(true);
-                        btnUpdateAvailable.setManaged(true);
-                    }
-                });
+        updateCheckExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "kredia-periodic-update-check");
+            t.setDaemon(true);
+            return t;
+        });
+        updateCheckExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                if (otaStagedReady) return;
+                runDesktopUpdateCheckNow();
+            } catch (Exception ignored) {}
+        }, 0, 15, java.util.concurrent.TimeUnit.MINUTES);
+    }
+
+    private void stopPeriodicDesktopUpdateCheck() {
+        if (updateCheckExecutor != null) {
+            updateCheckExecutor.shutdownNow();
+            updateCheckExecutor = null;
+        }
+    }
+
+    private void runDesktopUpdateCheckNow() {
+        if (desktopUpdateChecker == null) return;
+        var opt = desktopUpdateChecker.checkForUpdate();
+        if (opt.isPresent() && opt.get().updateAvailable()) {
+            var info = opt.get();
+            boolean stagedOta = false;
+            if (desktopOtaService != null
+                    && AppVersion.isOtaLauncherPresent()
+                    && info.supportsOtaForShell(AppVersion.installedShellVersion())) {
+                var res = desktopOtaService.stageOtaUpdate(info);
+                stagedOta = res.success();
             }
-        }, "kredia-update-check");
-        t.setDaemon(true);
-        t.start();
+            final boolean finalStagedOta = stagedOta;
+            Platform.runLater(() -> {
+                pendingUpdateInfo = info;
+                otaStagedReady = finalStagedOta;
+                if (btnUpdateAvailable != null) {
+                    btnUpdateAvailable.setText(finalStagedOta
+                            ? ("⬇ v" + info.latestVersion() + " lista — Reiniciar")
+                            : ("⬆ Actualizar v" + info.latestVersion()));
+                    btnUpdateAvailable.setVisible(true);
+                    btnUpdateAvailable.setManaged(true);
+                }
+            });
+        }
     }
 
     private void showAvailableUpdateDialog() {
@@ -751,6 +776,7 @@ public final class CarteraApplication extends Application {
     private void performOtaRestart() {
         if (desktopOtaService == null) return;
         boolean launched = desktopOtaService.relaunchToApplyUpdate(() -> {
+            stopPeriodicDesktopUpdateCheck();
             stopSilentBackgroundSync();
             try {
                 if (context != null) context.close();
@@ -765,6 +791,7 @@ public final class CarteraApplication extends Application {
     private void onLogout() {
         stopInactivityMonitor();
         stopSilentBackgroundSync();
+        stopPeriodicDesktopUpdateCheck();
         if (lanSyncServerService != null) {
             try { lanSyncServerService.revokePairings(); } catch (Exception ignored) {}
         }
@@ -1196,6 +1223,7 @@ public final class CarteraApplication extends Application {
     public void stop() {
         stopInactivityMonitor();
         stopSilentBackgroundSync();
+        stopPeriodicDesktopUpdateCheck();
         if (desktopCloudSyncService != null) {
             try { desktopCloudSyncService.shutdownImmediateSync(); } catch (Exception ignored) {}
         }

@@ -53,6 +53,19 @@ public class CustomersView extends VBox {
     public void setLifecycleService(com.cartera.customers.application.CustomerLifecycleService service) { lifecycle=service; }
     private com.cartera.customers.application.CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase;
     public void setCreateCustomerWithLoanUseCase(com.cartera.customers.application.CreateCustomerWithLoanUseCase useCase) { this.createCustomerWithLoanUseCase = useCase; }
+    private com.cartera.loans.application.EditUnpaidLoanUseCase editUnpaidLoanUseCase;
+    private com.cartera.loans.application.RescheduleLoanDueDatesUseCase rescheduleLoanDueDatesUseCase;
+    private java.util.function.Function<String, BigDecimal> routeBaseLookup;
+    public void setEditUseCases(
+            com.cartera.loans.application.EditUnpaidLoanUseCase editUnpaidLoanUseCase,
+            com.cartera.loans.application.RescheduleLoanDueDatesUseCase rescheduleLoanDueDatesUseCase
+    ) {
+        this.editUnpaidLoanUseCase = editUnpaidLoanUseCase;
+        this.rescheduleLoanDueDatesUseCase = rescheduleLoanDueDatesUseCase;
+    }
+    public void setRouteBaseLookup(java.util.function.Function<String, BigDecimal> routeBaseLookup) {
+        this.routeBaseLookup = routeBaseLookup;
+    }
     private Runnable onDataChanged;
     public void setOnDataChanged(Runnable onDataChanged) { this.onDataChanged = onDataChanged; }
 
@@ -678,11 +691,25 @@ public class CustomersView extends VBox {
 
             actionBar.getChildren().addAll(btnRenew, btnPlan);
 
-            if (UserSessionContext.canCurrentUserReverseOrCancel() && cancelLoanUseCase != null) {
-                Button btnVoid = new Button("Anular Crédito");
-                btnVoid.setStyle("-fx-font-size: 11px; -fx-padding: 5 10; -fx-background-color: #fee2e2; -fx-text-fill: #dc2626; -fx-border-color: #fca5a5; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-weight: bold;");
-                btnVoid.setOnAction(e -> promptCancelActiveLoan(currentSelectedLoan, c));
-                actionBar.getChildren().add(btnVoid);
+            if (UserSessionContext.canCurrentUserReverseOrCancel()) {
+                if (editUnpaidLoanUseCase != null && canEditUnpaidLoan(currentSelectedLoan)) {
+                    Button btnEditLoan = new Button("Editar Crédito");
+                    btnEditLoan.setStyle("-fx-font-size: 11px; -fx-padding: 5 10; -fx-background-color: #f0fdfa; -fx-text-fill: #0f766e; -fx-border-color: #99f6e4; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-weight: bold;");
+                    btnEditLoan.setOnAction(e -> openEditLoanDialog(currentSelectedLoan, c, EditLoanDialog.Mode.EDIT_UNPAID));
+                    actionBar.getChildren().add(btnEditLoan);
+                }
+                if (rescheduleLoanDueDatesUseCase != null) {
+                    Button btnReschedule = new Button("Reprogramar Fechas");
+                    btnReschedule.setStyle("-fx-font-size: 11px; -fx-padding: 5 10; -fx-background-color: #eef2ff; -fx-text-fill: #3730a3; -fx-border-color: #c7d2fe; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-weight: bold;");
+                    btnReschedule.setOnAction(e -> openEditLoanDialog(currentSelectedLoan, c, EditLoanDialog.Mode.RESCHEDULE_DATES));
+                    actionBar.getChildren().add(btnReschedule);
+                }
+                if (cancelLoanUseCase != null) {
+                    Button btnVoid = new Button("Anular Crédito");
+                    btnVoid.setStyle("-fx-font-size: 11px; -fx-padding: 5 10; -fx-background-color: #fee2e2; -fx-text-fill: #dc2626; -fx-border-color: #fca5a5; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-weight: bold;");
+                    btnVoid.setOnAction(e -> promptCancelActiveLoan(currentSelectedLoan, c));
+                    actionBar.getChildren().add(btnVoid);
+                }
             }
         }
 
@@ -747,6 +774,40 @@ public class CustomersView extends VBox {
         detailCard.getChildren().addAll(header, contactBox, creditCard, actionBar);
     }
 
+    private boolean canEditUnpaidLoan(LoanEntity l) {
+        if (l == null || l.getPreviousLoanId() != null) return false;
+        if (paymentRepository != null) {
+            boolean hasActivePay = paymentRepository.findByLoanId(l.getId()).stream()
+                    .anyMatch(p -> "APLICADO".equalsIgnoreCase(p.getStatus()) || "REGISTRADO".equalsIgnoreCase(p.getStatus()));
+            if (hasActivePay) return false;
+        }
+        if (installmentRepository != null) {
+            boolean hasPaidInst = installmentRepository.findByLoanId(l.getId()).stream()
+                    .anyMatch(i -> i.getPaidAmount() != null && i.getPaidAmount().signum() > 0);
+            if (hasPaidInst) return false;
+        }
+        return true;
+    }
+
+    private void openEditLoanDialog(LoanEntity loan, CustomerEntity customer, EditLoanDialog.Mode mode) {
+        if (loan == null) return;
+        new EditLoanDialog(
+                mode,
+                loan,
+                customer != null ? customer.getFullName() : loan.getCustomerId(),
+                createLoanUseCase,
+                editUnpaidLoanUseCase,
+                rescheduleLoanDueDatesUseCase,
+                installmentRepository,
+                ownerStage,
+                () -> {
+                    refresh();
+                    if (loansView != null) loansView.refresh();
+                    notifyDataChanged();
+                }
+        ).showAndWait();
+    }
+
     private void openNewLoanDialog(CustomerEntity c, String frequency, LocalDate startDate) {
         if (createLoanUseCase == null || customerRepository == null) return;
         var dlg = new CreateLoanDialog(createLoanUseCase, customerRepository, settingRepository, loanRepository, routeRepository, ownerStage, created -> {
@@ -757,6 +818,7 @@ public class CustomersView extends VBox {
         dlg.setAttachmentService(attachments);
         dlg.setInstallmentRepository(installmentRepository);
         dlg.setCreateCustomerWithLoanUseCase(createCustomerWithLoanUseCase);
+        dlg.setRouteBaseLookup(routeBaseLookup);
         dlg.setSelectedCustomer(c.getId());
         if (frequency != null) dlg.setFrequency(frequency);
         if (startDate != null) dlg.setStartDate(startDate);
