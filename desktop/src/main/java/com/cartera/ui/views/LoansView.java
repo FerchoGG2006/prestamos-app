@@ -8,11 +8,14 @@ import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.repository.CustomerRepository;
 import com.cartera.infrastructure.persistence.repository.InstallmentRepository;
 import com.cartera.infrastructure.persistence.repository.LoanRepository;
+import com.cartera.infrastructure.persistence.repository.PaymentRepository;
 import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
 import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.loans.application.CancelLoanUseCase;
+import com.cartera.loans.application.EditUnpaidLoanUseCase;
+import com.cartera.loans.application.RescheduleLoanDueDatesUseCase;
 import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
@@ -69,6 +72,24 @@ public class LoansView extends VBox {
 
     private com.cartera.customers.application.CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase;
     private java.util.function.Consumer<String> onOpenCustomer360;
+    private EditUnpaidLoanUseCase editUnpaidLoanUseCase;
+    private RescheduleLoanDueDatesUseCase rescheduleLoanDueDatesUseCase;
+    private PaymentRepository paymentRepository;
+    private java.util.function.Function<String, BigDecimal> routeBaseLookup;
+
+    public void setEditUseCases(
+            EditUnpaidLoanUseCase editUnpaidLoanUseCase,
+            RescheduleLoanDueDatesUseCase rescheduleLoanDueDatesUseCase,
+            PaymentRepository paymentRepository
+    ) {
+        this.editUnpaidLoanUseCase = editUnpaidLoanUseCase;
+        this.rescheduleLoanDueDatesUseCase = rescheduleLoanDueDatesUseCase;
+        this.paymentRepository = paymentRepository;
+    }
+
+    public void setRouteBaseLookup(java.util.function.Function<String, BigDecimal> routeBaseLookup) {
+        this.routeBaseLookup = routeBaseLookup;
+    }
 
     public void setAttachmentService(AttachmentService attachmentService) {
         this.attachmentService = attachmentService;
@@ -173,6 +194,7 @@ public class LoansView extends VBox {
                 dlg.setAttachmentService(attachmentService);
                 dlg.setInstallmentRepository(installmentRepository);
                 dlg.setCreateCustomerWithLoanUseCase(createCustomerWithLoanUseCase);
+                dlg.setRouteBaseLookup(routeBaseLookup);
                 dlg.showAndWait();
             }
         });
@@ -485,12 +507,26 @@ public class LoansView extends VBox {
                         });
                         box.getChildren().add(btnRenew);
 
-                        // Solo ADMIN y SUPERVISOR ven el botón de Anular Crédito
-                        if (cancelLoanUseCase != null && UserSessionContext.canCurrentUserReverseOrCancel()) {
-                            Button btnCancelLoan = UiLabels.keepFullText(new Button("Anular"));
-                            btnCancelLoan.setStyle("-fx-background-color: #fef2f2; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-text-fill: #dc2626; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
-                            btnCancelLoan.setOnAction(e -> promptAndCancelLoan(l));
-                            box.getChildren().add(btnCancelLoan);
+                        // Solo ADMIN y SUPERVISOR ven Editar sin abonos, Reprogramar fecha y Anular Crédito
+                        if (UserSessionContext.canCurrentUserReverseOrCancel()) {
+                            if (editUnpaidLoanUseCase != null && canEditUnpaidLoan(l)) {
+                                Button btnEditLoan = UiLabels.keepFullText(new Button("Editar"));
+                                btnEditLoan.setStyle("-fx-background-color: #f0fdfa; -fx-border-color: #99f6e4; -fx-border-radius: 6; -fx-text-fill: #0f766e; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
+                                btnEditLoan.setOnAction(e -> openEditLoanDialog(l, EditLoanDialog.Mode.EDIT_UNPAID));
+                                box.getChildren().add(btnEditLoan);
+                            }
+                            if (rescheduleLoanDueDatesUseCase != null) {
+                                Button btnResched = UiLabels.keepFullText(new Button("Fechas"));
+                                btnResched.setStyle("-fx-background-color: #eef2ff; -fx-border-color: #c7d2fe; -fx-border-radius: 6; -fx-text-fill: #3730a3; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
+                                btnResched.setOnAction(e -> openEditLoanDialog(l, EditLoanDialog.Mode.RESCHEDULE_DATES));
+                                box.getChildren().add(btnResched);
+                            }
+                            if (cancelLoanUseCase != null) {
+                                Button btnCancelLoan = UiLabels.keepFullText(new Button("Anular"));
+                                btnCancelLoan.setStyle("-fx-background-color: #fef2f2; -fx-border-color: #fecaca; -fx-border-radius: 6; -fx-text-fill: #dc2626; -fx-font-size: 10.5px; -fx-font-weight: bold; -fx-padding: 4 8; -fx-background-radius: 6; -fx-cursor: hand;");
+                                btnCancelLoan.setOnAction(e -> promptAndCancelLoan(l));
+                                box.getChildren().add(btnCancelLoan);
+                            }
                         }
                     }
                     setGraphic(box);
@@ -498,8 +534,8 @@ public class LoansView extends VBox {
                 }
             }
         });
-        colAction.setMinWidth(235);
-        colAction.setPrefWidth(250);
+        colAction.setMinWidth(320);
+        colAction.setPrefWidth(340);
 
         table.getColumns().addAll(colCustomer, colPrincipal, colTotal, colTerms, colDate, colStatus, colAction);
         filteredLoans = new FilteredList<>(loansList, p -> true);
@@ -608,6 +644,39 @@ public class LoansView extends VBox {
         if (css != null) scene.getStylesheets().add(css.toExternalForm());
         modal.setScene(scene);
         modal.showAndWait();
+    }
+
+    private boolean canEditUnpaidLoan(LoanEntity l) {
+        if (l == null || l.getPreviousLoanId() != null) return false;
+        if (paymentRepository != null) {
+            boolean hasActivePay = paymentRepository.findByLoanId(l.getId()).stream()
+                    .anyMatch(p -> "APLICADO".equalsIgnoreCase(p.getStatus()) || "REGISTRADO".equalsIgnoreCase(p.getStatus()));
+            if (hasActivePay) return false;
+        }
+        if (installmentRepository != null) {
+            boolean hasPaidInst = installmentRepository.findByLoanId(l.getId()).stream()
+                    .anyMatch(i -> i.getPaidAmount() != null && i.getPaidAmount().signum() > 0);
+            if (hasPaidInst) return false;
+        }
+        return true;
+    }
+
+    private void openEditLoanDialog(LoanEntity loan, EditLoanDialog.Mode mode) {
+        String name = customerNames.getOrDefault(loan.getCustomerId(), "Cliente #" + loan.getCustomerId());
+        new EditLoanDialog(
+                mode,
+                loan,
+                name,
+                createLoanUseCase,
+                editUnpaidLoanUseCase,
+                rescheduleLoanDueDatesUseCase,
+                installmentRepository,
+                ownerStage,
+                () -> {
+                    refresh();
+                    if (onLoanCreatedCallback != null) onLoanCreatedCallback.run();
+                }
+        ).showAndWait();
     }
 
     private void showAlert(Alert.AlertType type, String msg) {

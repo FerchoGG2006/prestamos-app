@@ -204,7 +204,8 @@ class CloudSyncEngine {
     const needsPush =
       this.hasLocalDirtyChanges ||
       localStore.isSettingsLocalDirty() ||
-      localStore.getPendingDeletedCustomerIds().length > 0;
+      localStore.getPendingDeletedCustomerIds().length > 0 ||
+      localStore.getPendingPrunedLoanIds().length > 0;
 
     if (needsPush) {
       return this.syncNowIfAutoEnabled();
@@ -716,6 +717,29 @@ class CloudSyncEngine {
     }
   }
 
+  private async flushPendingPrunedLoans(): Promise<void> {
+    const pending = localStore.getPendingPrunedLoanIds();
+    if (pending.length === 0) return;
+    for (const loanId of pending) {
+      try {
+        const keepIds = localStore
+          .getInstallments()
+          .filter((i) => i.loanId === loanId)
+          .map((i) => i.id);
+        if (keepIds.length === 0) {
+          await localStore.markPrunedLoanSynced(loanId);
+          continue;
+        }
+        const res = await supabaseSyncService.replaceUnpaidLoanInstallments(loanId, keepIds);
+        if (res.ok || res.forbidden) {
+          await localStore.markPrunedLoanSynced(loanId);
+        }
+      } catch {
+        // Permanece en cola local para reintento automático al recuperar red
+      }
+    }
+  }
+
   /**
    * Ejecuta sincronización bidireccional (Push de cobros/créditos locales + Pull de cartera actualizada)
    * soportando Servidor LAN (192.168.1.10:8765) y Nube Multi-Tenant (Supabase) sin pérdida de datos.
@@ -887,6 +911,8 @@ class CloudSyncEngine {
               if (!pushResult.ok) {
                 cloudErrorMessage = `No se pudieron subir los cambios locales (${pushResult.error || 'error de red'}). Tus datos locales permanecen intactos.`;
               } else {
+                // Podar en servidor las cuotas sobrantes de créditos sin abonos editados localmente ANTES del pull
+                await this.flushPendingPrunedLoans();
                 const remoteSnapshot = await supabaseSyncService.pullFullPortfolio(immutableOfficeId);
                 if (remoteSnapshot) {
                   await localStore.mergeCloudPortfolio(remoteSnapshot);

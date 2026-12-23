@@ -46,7 +46,10 @@ interface CustomerOptionsModalProps {
   onPromiseLoan?: (customer: Customer, loan: Loan) => void;
   onNonPayment?: (customer: Customer, loan: Loan) => void;
   onRenewLoan?: (customer: Customer, loan: Loan) => void;
+  onEditUnpaidLoan?: (customer: Customer, loan: Loan) => void;
+  onRescheduleLoan?: (customer: Customer, loan: Loan) => void;
   onCancelLoan?: (customer: Customer, loan: Loan) => void;
+  onReactivateCustomer?: (customer: Customer) => void;
   onDeleteCustomer?: (customer: Customer, force?: boolean) => void;
 }
 
@@ -64,11 +67,21 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
   onPromiseLoan,
   onNonPayment,
   onRenewLoan,
+  onEditUnpaidLoan,
+  onRescheduleLoan,
   onCancelLoan,
+  onReactivateCustomer,
   onDeleteCustomer,
 }) => {
   const insets = useSafeAreaInsets();
   if (!customer) return null;
+
+  const activeLoanHasCompletedPayment = activeLoan
+    ? localStore.getPayments().some((p) => p.loanId === activeLoan.id && p.status === 'COMPLETED')
+    : false;
+  const activeLoanHasPaidInstallment = activeLoan
+    ? localStore.getInstallmentsByLoanId(activeLoan.id).some((i) => (i.paidAmount || 0) > 0)
+    : false;
 
   const canSafelyCancelActiveLoan = Boolean(
     isAdmin &&
@@ -76,9 +89,25 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
       onCancelLoan &&
       (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED') &&
       !activeLoan.previousLoanId &&
-      !localStore.getPayments().some((p) => p.loanId === activeLoan.id && p.status === 'COMPLETED')
+      !activeLoanHasCompletedPayment
+  );
+  const canEditUnpaidActiveLoan = Boolean(
+    isAdmin &&
+      activeLoan &&
+      onEditUnpaidLoan &&
+      (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED') &&
+      !activeLoan.previousLoanId &&
+      !activeLoanHasCompletedPayment &&
+      !activeLoanHasPaidInstallment
+  );
+  const canRescheduleActiveLoan = Boolean(
+    isAdmin &&
+      activeLoan &&
+      onRescheduleLoan &&
+      (activeLoan.status === 'ACTIVE' || activeLoan.status === 'DEFAULTED')
   );
   const customerHasPaidHistory = localStore.hasCustomerHistoricalFinancials(customer.id).hasHistory;
+  const isArchivedCustomer = customer.status === 'INACTIVE';
 
   const handleCall = () => {
     if (!customer.phone) {
@@ -435,6 +464,87 @@ export const CustomerOptionsModal: React.FC<CustomerOptionsModalProps> = ({
                   </Text>
                 </View>
                 <ChevronRight size={18} color="#94a3b8" />
+              </TouchableOpacity>
+            )}
+
+            {/* Opción: Reactivar Cliente Archivado (EXCLUSIVO ADMIN) */}
+            {isAdmin && isArchivedCustomer && onReactivateCustomer && (
+              <TouchableOpacity
+                style={styles.optionItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onClose();
+                  setTimeout(() => {
+                    onReactivateCustomer(customer);
+                  }, Platform.OS === 'web' ? 50 : 220);
+                }}
+              >
+                <View style={[styles.optionIconBox, { backgroundColor: '#DCFCE7' }]}>
+                  <RotateCcw size={20} color="#15803D" />
+                </View>
+                <View style={styles.optionTextBox}>
+                  <Text style={[styles.optionTitle, { color: '#166534' }]}>
+                    Reactivar Cliente
+                  </Text>
+                  <Text style={styles.optionSubtitle}>
+                    Vuelve a habilitar al cliente en tu directorio y ruta conservando su historial
+                  </Text>
+                </View>
+                <ChevronRight size={18} color="#16A34A" />
+              </TouchableOpacity>
+            )}
+
+            {/* Opción: Editar Crédito sin abonos (EXCLUSIVO ADMIN) */}
+            {canEditUnpaidActiveLoan && activeLoan && onEditUnpaidLoan && (
+              <TouchableOpacity
+                style={styles.optionItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onClose();
+                  setTimeout(() => {
+                    onEditUnpaidLoan(customer, activeLoan);
+                  }, Platform.OS === 'web' ? 50 : 220);
+                }}
+              >
+                <View style={[styles.optionIconBox, { backgroundColor: '#F0FDFA' }]}>
+                  <Edit3 size={20} color="#0F766E" />
+                </View>
+                <View style={styles.optionTextBox}>
+                  <Text style={[styles.optionTitle, { color: '#0F766E' }]}>
+                    Editar Crédito sin Abonos ({activeLoan.loanNumber})
+                  </Text>
+                  <Text style={styles.optionSubtitle}>
+                    Corrige modalidad (diario/semanal), cuotas, tasa, capital o 1ª cuota sin borrar al cliente
+                  </Text>
+                </View>
+                <ChevronRight size={18} color="#0D9488" />
+              </TouchableOpacity>
+            )}
+
+            {/* Opción: Reprogramar Día de Pago (EXCLUSIVO ADMIN) */}
+            {canRescheduleActiveLoan && activeLoan && onRescheduleLoan && (
+              <TouchableOpacity
+                style={styles.optionItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onClose();
+                  setTimeout(() => {
+                    onRescheduleLoan(customer, activeLoan);
+                  }, Platform.OS === 'web' ? 50 : 220);
+                }}
+              >
+                <View style={[styles.optionIconBox, { backgroundColor: '#EEF2FF' }]}>
+                  <Calendar size={20} color="#4338CA" />
+                </View>
+                <View style={styles.optionTextBox}>
+                  <Text style={[styles.optionTitle, { color: '#3730A3' }]}>
+                    Reprogramar Día de Pago
+                  </Text>
+                  <Text style={styles.optionSubtitle}>
+                    Cambia las fechas de las cuotas pendientes sin tocar abonos ni tu Base en caja
+                  </Text>
+                </View>
+                <ChevronRight size={18} color="#4F46E5" />
               </TouchableOpacity>
             )}
 

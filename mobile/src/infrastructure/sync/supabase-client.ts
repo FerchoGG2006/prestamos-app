@@ -1537,6 +1537,62 @@ class SupabaseSyncService {
   }
 
   /**
+   * Spec 025: Poda de forma segura en Supabase las cuotas sobrantes de un crédito sin abonos
+   * cuyo plan fue editado (p. ej. pasar de 30 cuotas diarias a 4 cuotas semanales).
+   */
+  public async replaceUnpaidLoanInstallments(
+    loanId: string,
+    keepInstallmentIds: string[]
+  ): Promise<{
+    ok: boolean;
+    deletedCount?: number;
+    sessionInvalid?: boolean;
+    forbidden?: boolean;
+    networkError?: boolean;
+    error?: string;
+  }> {
+    if (!this.client || !this.sessionToken) {
+      return { ok: false, sessionInvalid: true, error: 'Tu sesión expiró. Inicia sesión nuevamente.' };
+    }
+    if (!loanId || !Array.isArray(keepInstallmentIds) || keepInstallmentIds.length === 0) {
+      return { ok: false, error: 'Parámetros inválidos para actualizar cuotas del crédito.' };
+    }
+    try {
+      const { data, error } = await this.client.rpc('replace_unpaid_loan_installments', {
+        p_loan_id: loanId,
+        p_keep_installment_ids: keepInstallmentIds,
+      });
+      if (error) {
+        const msg = String(error.message || '');
+        const isNet = /network|fetch|timeout|failed to fetch|offline/i.test(msg);
+        return {
+          ok: false,
+          networkError: isNet,
+          error: msg || 'No se pudieron actualizar las cuotas del crédito en el servidor.',
+        };
+      }
+      if (!data?.ok) {
+        return {
+          ok: false,
+          sessionInvalid: Boolean(data?.session_invalid),
+          forbidden: Boolean(data?.forbidden),
+          error: data?.error || 'No se pudieron podar las cuotas sobrantes del crédito.',
+        };
+      }
+      return {
+        ok: true,
+        deletedCount: Number(data.deleted_count) || 0,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        networkError: true,
+        error: err?.message || 'Sin conexión para actualizar cuotas en la nube.',
+      };
+    }
+  }
+
+  /**
    * Renueva únicamente el token criptográfico de sesión RLS (x-kredia-session) vía RPC,
    * SIN descargar ni sobrescribir la cartera local (diseñado para rescate seguro de cambios locales).
    */

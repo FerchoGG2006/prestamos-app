@@ -50,6 +50,8 @@ import {
   generateInstallments,
   getLocalTodayStr,
   addDaysToDate,
+  reschedulePendingInstallmentDates,
+  validateAgreedFirstDueDate,
 } from '../../core/domain/calculator';
 import {
   hashPassword,
@@ -109,6 +111,7 @@ const STORAGE_KEYS = {
   OFFICE_CONFIG: '@prestamos_mobile_office_config_v1',
   ARCHIVED_LEDGER: '@prestamos_mobile_archived_ledger_v1',
   DELETED_CUSTOMERS: '@prestamos_mobile_deleted_customers_v1',
+  PRUNED_LOANS: '@prestamos_mobile_pruned_loans_v1',
 };
 
 /**
@@ -178,6 +181,7 @@ class LocalStore {
   private auditLogs: AuditLog[] = [];
   private officeConfig: OfficeCompanyConfig = { ...DEFAULT_OFFICE_CONFIG };
   private pendingDeletedCustomerIds: string[] = [];
+  private pendingPrunedLoanIds: string[] = [];
 
   // Índices en memoria O(1) y caché estilo Redis para los datos más consultados (Puntos 03, 08, 10 y 17)
   private installmentsByLoanId = new Map<string, Installment[]>();
@@ -274,6 +278,7 @@ class LocalStore {
         savedAudit,
         savedOfficeConfig,
         savedDeletedCustomers,
+        savedPrunedLoans,
       ] = await Promise.all([
         safeStorage.getItem(STORAGE_KEYS.USERS),
         safeStorage.getItem(STORAGE_KEYS.ROUTES),
@@ -291,6 +296,7 @@ class LocalStore {
         safeStorage.getItem(STORAGE_KEYS.AUDIT_LOGS),
         safeStorage.getItem(STORAGE_KEYS.OFFICE_CONFIG),
         safeStorage.getItem(STORAGE_KEYS.DELETED_CUSTOMERS),
+        safeStorage.getItem(STORAGE_KEYS.PRUNED_LOANS),
       ]);
 
       // Cargar cada colección de forma independiente y segura.
@@ -424,6 +430,19 @@ class LocalStore {
         }
       } else {
         this.pendingDeletedCustomerIds = [];
+      }
+
+      if (savedPrunedLoans) {
+        try {
+          const parsed = JSON.parse(savedPrunedLoans);
+          this.pendingPrunedLoanIds = Array.isArray(parsed)
+            ? parsed.map((id) => String(id || '').trim()).filter(Boolean)
+            : [];
+        } catch {
+          this.pendingPrunedLoanIds = [];
+        }
+      } else {
+        this.pendingPrunedLoanIds = [];
       }
 
       // Compatibilidad con dispositivos antiguos que ya tenían datos reales locales antes de la vinculación multi-oficina
@@ -1151,6 +1170,7 @@ class LocalStore {
   public getAuditLogs(): AuditLog[] { return this.auditLogs; }
   public getOfficeConfig(): OfficeCompanyConfig { return { ...this.officeConfig }; }
   public getPendingDeletedCustomerIds(): string[] { return [...this.pendingDeletedCustomerIds]; }
+  public getPendingPrunedLoanIds(): string[] { return [...this.pendingPrunedLoanIds]; }
 
   public async markDeletedCustomerSynced(customerId: string): Promise<void> {
     const cleanId = (customerId || '').trim();
@@ -1161,6 +1181,19 @@ class LocalStore {
     await safeStorage.setItem(
       STORAGE_KEYS.DELETED_CUSTOMERS,
       JSON.stringify(this.pendingDeletedCustomerIds)
+    );
+    this.notify(false);
+  }
+
+  public async markPrunedLoanSynced(loanId: string): Promise<void> {
+    const cleanId = (loanId || '').trim();
+    if (!cleanId) return;
+    const next = this.pendingPrunedLoanIds.filter((id) => id !== cleanId);
+    if (next.length === this.pendingPrunedLoanIds.length) return;
+    this.pendingPrunedLoanIds = next;
+    await safeStorage.setItem(
+      STORAGE_KEYS.PRUNED_LOANS,
+      JSON.stringify(this.pendingPrunedLoanIds)
     );
     this.notify(false);
   }
@@ -1711,14 +1744,13 @@ class LocalStore {
         const localCust = custMap.get(remoteCust.id);
         if (
           localCust &&
-          localCust.status === 'INACTIVE' &&
-          remoteCust.status !== 'INACTIVE' &&
+          localCust.status !== remoteCust.status &&
           (localCust.updatedAt || '') > (remoteCust.updatedAt || '')
         ) {
-          // Proteger baja lógica local reciente contra caché remota antigua
+          // Resolución LWW simétrica de estado (baja lógica INACTIVE o reactivación ACTIVE local reciente)
           custMap.set(remoteCust.id, {
             ...remoteCust,
-            status: 'INACTIVE',
+            status: localCust.status,
             updatedAt: localCust.updatedAt,
           });
         } else {
@@ -1735,6 +1767,9 @@ class LocalStore {
         if (localLoan && isTerminalLoanStatus(localLoan.status) && !isTerminalLoanStatus(remoteLoan.status)) {
           // Proteger estado terminal local (ej. renovado/pagado/anulado recientemente)
           loanMap.set(remoteLoan.id, { ...remoteLoan, status: localLoan.status });
+        } else if (localLoan && this.pendingPrunedLoanIds.includes(remoteLoan.id)) {
+          // Proteger edición local pendiente de poda en el servidor contra caché remota previa
+          loanMap.set(remoteLoan.id, localLoan);
         } else {
           loanMap.set(remoteLoan.id, remoteLoan);
         }
@@ -1742,19 +1777,56 @@ class LocalStore {
       this.loans = Array.from(loanMap.values());
     }
     if (remote.installments.length > 0) {
+      const pendingPrunedSet = new Set(this.pendingPrunedLoanIds);
+      const remoteInstIdsByLoan = new Map<string, Set<string>>();
       const instMap = new Map<string, Installment>();
       for (const localInst of this.installments) instMap.set(localInst.id, localInst);
       for (const remoteInst of remote.installments) {
+        if (!remoteInstIdsByLoan.has(remoteInst.loanId)) {
+          remoteInstIdsByLoan.set(remoteInst.loanId, new Set<string>());
+        }
+        remoteInstIdsByLoan.get(remoteInst.loanId)!.add(remoteInst.id);
+
+        if (pendingPrunedSet.has(remoteInst.loanId)) {
+          // Mientras exista una poda pendiente local para este crédito, no resucitar cuotas sobrantes de la nube
+          continue;
+        }
         const localInst = instMap.get(remoteInst.id);
         if (
           localInst &&
           !newlyReversedLoanIds.has(remoteInst.loanId) &&
           (localInst.paidAmount || 0) > (remoteInst.paidAmount || 0)
         ) {
-          // Preservar cuota local más adelantada salvo cuando se propaga un reverso NUEVO en esta sincronización
+          // Preservar monto abonado local más adelantado, pero permitir actualizar fecha reprogramada si cambió
+          instMap.set(remoteInst.id, {
+            ...localInst,
+            dueDate: remoteInst.dueDate || localInst.dueDate,
+          });
           continue;
         }
         instMap.set(remoteInst.id, remoteInst);
+      }
+
+      // Podar cuotas locales sobrantes de créditos activos sin abonos cuyo plan fue reducido en otro dispositivo
+      const completedPaymentsByLoan = new Set(
+        [...this.payments, ...remote.payments]
+          .filter((p) => p.status === 'COMPLETED')
+          .map((p) => p.loanId)
+      );
+      const loanById = new Map<string, Loan>(this.loans.map((l) => [l.id, l]));
+      for (const [instId, inst] of Array.from(instMap.entries())) {
+        const parentLoan = loanById.get(inst.loanId);
+        if (!parentLoan || pendingPrunedSet.has(inst.loanId)) continue;
+        if (parentLoan.status !== 'ACTIVE' && parentLoan.status !== 'DEFAULTED') continue;
+        if (completedPaymentsByLoan.has(inst.loanId)) continue;
+        if ((inst.paidAmount || 0) > 0) continue;
+        const remoteIdsForLoan = remoteInstIdsByLoan.get(inst.loanId);
+        if (
+          inst.installmentNumber > parentLoan.installmentCount ||
+          (remoteIdsForLoan && remoteIdsForLoan.size > 0 && !remoteIdsForLoan.has(instId))
+        ) {
+          instMap.delete(instId);
+        }
       }
       this.installments = Array.from(instMap.values());
     }
@@ -3724,6 +3796,71 @@ class LocalStore {
   }
 
   /**
+   * Spec 025: Reactivar un cliente previamente archivado (`INACTIVE` -> `ACTIVE`).
+   * Restringido exclusivamente a Administrador / Supervisor y registrado en auditoría.
+   */
+  public async reactivateCustomer(
+    customerId: string,
+    callerRole?: UserRole,
+    userId?: string,
+    reason?: string
+  ): Promise<Customer> {
+    if (
+      callerRole &&
+      callerRole !== 'ADMIN' &&
+      callerRole !== 'SUPER_ADMIN' &&
+      callerRole !== 'SUPERVISOR'
+    ) {
+      throw new Error('Solo el Administrador o Supervisor puede reactivar clientes archivados.');
+    }
+    const idx = this.customers.findIndex((c) => c.id === customerId);
+    if (idx === -1) {
+      throw new Error('El cliente no fue encontrado en el sistema.');
+    }
+    const oldCustomer = this.customers[idx];
+    if (oldCustomer.status === 'ACTIVE') {
+      return oldCustomer;
+    }
+
+    const nowIso = new Date().toISOString();
+    const reactivated: Customer = {
+      ...oldCustomer,
+      status: 'ACTIVE',
+      updatedAt: nowIso,
+    };
+    this.customers[idx] = reactivated;
+
+    const actorUserId =
+      userId ||
+      this.users.find((u) => u.role === 'ADMIN' || u.role === 'SUPER_ADMIN')?.id ||
+      oldCustomer.assignedCollectorId ||
+      'usr-adm-1';
+
+    const audit: AuditLog = {
+      id: `audit-${Date.now()}-react`,
+      userId: actorUserId,
+      timestamp: nowIso,
+      entity: 'CUSTOMER',
+      entityId: reactivated.id,
+      action: 'UPDATE',
+      previousValue: JSON.stringify({ status: oldCustomer.status }),
+      newValue: JSON.stringify({ status: 'ACTIVE' }),
+      reason:
+        reason?.trim() ||
+        `Reactivación de cliente archivado ${reactivated.fullName} por Administrador.`,
+    };
+    this.auditLogs.unshift(audit);
+
+    await Promise.all([
+      safeStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(this.customers)),
+      safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+    ]);
+
+    this.notify();
+    return reactivated;
+  }
+
+  /**
    * Crear Nuevo Préstamo desde la Ruta Móvil (Quick Action Pill: + Nuevo Préstamo)
    */
   public async createLoan(params: {
@@ -3733,6 +3870,7 @@ class LocalStore {
     installmentCount?: number;
     frequency?: LoanFrequency;
     fixedDueDate?: string;
+    firstDueDate?: string;
     nextDueDate?: string;
     collectorId?: string;
     routeId?: string;
@@ -3826,8 +3964,10 @@ class LocalStore {
 
     let effectiveStartDate: string;
     let generatedInstallments: Installment[];
+    let effectiveFixedDueDate: string | undefined = params.fixedDueDate?.trim() || undefined;
 
     const normalizedNextDueDate = params.nextDueDate?.trim();
+    const rawAgreedFirstDue = (params.firstDueDate || (!isMigration ? params.nextDueDate : undefined) || '').trim();
     if (isMigration && !isFixedDate && normalizedNextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(normalizedNextDueDate)) {
       const anchored = generateAnchoredMigrationSchedule({
         loanId,
@@ -3852,6 +3992,23 @@ class LocalStore {
           ? computeBackwardStartDate(params.todayStr, paidSet.size, params.frequency || 'DAILY')
           : params.todayStr);
 
+      let validatedFirstDueDate: string | undefined;
+      if (!isMigration && rawAgreedFirstDue) {
+        const dateCheck = validateAgreedFirstDueDate({
+          firstDueDateStr: rawAgreedFirstDue,
+          minDateStr: effectiveStartDate,
+          isCollector: params.callerRole === 'COBRADOR',
+          excludeSundays: this.officeConfig.excludeSundays ?? true,
+        });
+        if (!dateCheck.valid) {
+          throw new Error(dateCheck.error || 'Fecha de primera cuota inválida.');
+        }
+        validatedFirstDueDate = dateCheck.normalizedDate;
+        if (isFixedDate && !effectiveFixedDueDate && validatedFirstDueDate) {
+          effectiveFixedDueDate = validatedFirstDueDate;
+        }
+      }
+
       const rawInstallments = generateInstallments(
         loanId,
         summary,
@@ -3864,7 +4021,8 @@ class LocalStore {
           excludeSundays: this.officeConfig.excludeSundays ?? true,
           interestType: 'FLAT_INITIAL_CAPITAL',
         },
-        params.fixedDueDate
+        effectiveFixedDueDate,
+        validatedFirstDueDate
       );
 
       generatedInstallments = rawInstallments.map((inst) => {
@@ -3882,8 +4040,8 @@ class LocalStore {
     }
 
     const endDate =
-      isFixedDate && params.fixedDueDate
-        ? params.fixedDueDate
+      isFixedDate && effectiveFixedDueDate
+        ? effectiveFixedDueDate
         : generatedInstallments.length > 0
         ? generatedInstallments[generatedInstallments.length - 1].dueDate
         : params.todayStr;
@@ -3904,7 +4062,7 @@ class LocalStore {
       installmentCount: summary.installmentCount,
       installmentAmount: summary.installmentAmount,
       frequency: params.frequency || 'DAILY',
-      fixedDueDate: params.fixedDueDate,
+      fixedDueDate: effectiveFixedDueDate,
       startDate: effectiveStartDate,
       endDate,
       status: allPaidInCard ? 'PAID' : 'ACTIVE',
@@ -3979,7 +4137,9 @@ class LocalStore {
     installmentCount?: number;
     frequency?: LoanFrequency;
     fixedDueDate?: string;
+    firstDueDate?: string;
     collectorId: string;
+    callerRole?: UserRole;
     todayStr: string;
     paperworkFee?: number;
   }): Promise<{ renewal: Renewal; newLoan: Loan }> {
@@ -3990,13 +4150,26 @@ class LocalStore {
     const isFixedDate = effectiveFrequency === 'FIXED_DATE';
     const effectiveInstallmentCount = isFixedDate ? 1 : (params.installmentCount ?? prevLoan.installmentCount);
     const effectiveRate = params.interestRate ?? prevLoan.interestRate;
-    const rawFixedDueDate = params.fixedDueDate?.trim();
+    const rawFixedDueDate = (params.fixedDueDate || (isFixedDate ? params.firstDueDate : undefined))?.trim();
     if (isFixedDate && rawFixedDueDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawFixedDueDate)) {
       throw new Error('Seleccione una fecha fija de pago válida (YYYY-MM-DD).');
     }
     const effectiveFixedDueDate = isFixedDate
       ? (rawFixedDueDate || prevLoan.fixedDueDate?.trim() || params.todayStr)
       : undefined;
+    let validatedFirstDueDate: string | undefined;
+    if (!isFixedDate && params.firstDueDate?.trim()) {
+      const dateCheck = validateAgreedFirstDueDate({
+        firstDueDateStr: params.firstDueDate.trim(),
+        minDateStr: params.todayStr,
+        isCollector: params.callerRole === 'COBRADOR',
+        excludeSundays: this.officeConfig.excludeSundays ?? true,
+      });
+      if (!dateCheck.valid) {
+        throw new Error(dateCheck.error || 'Fecha de primera cuota inválida.');
+      }
+      validatedFirstDueDate = dateCheck.normalizedDate;
+    }
     if (!Number.isFinite(params.newPrincipal) || params.newPrincipal <= 0 ||
         !Number.isFinite(effectiveRate) || effectiveRate < 0 ||
         !Number.isInteger(effectiveInstallmentCount) || effectiveInstallmentCount <= 0) {
@@ -4072,8 +4245,15 @@ class LocalStore {
       summary,
       params.todayStr,
       effectiveFrequency,
-      undefined,
-      effectiveFixedDueDate
+      {
+        defaultInterestRate: effectiveRate,
+        defaultInstallmentsCount: effectiveInstallmentCount,
+        defaultFrequency: effectiveFrequency,
+        excludeSundays: this.officeConfig.excludeSundays ?? true,
+        interestType: 'FLAT_INITIAL_CAPITAL',
+      },
+      effectiveFixedDueDate,
+      validatedFirstDueDate
     );
     const endDate =
       isFixedDate && effectiveFixedDueDate
@@ -4158,6 +4338,361 @@ class LocalStore {
 
     this.notify();
     return { renewal, newLoan };
+  }
+
+  /**
+   * Spec 025: Editar un crédito activo SIN ABONOS en el mismo contrato (EXCLUSIVO ADMIN / SUPERVISOR).
+   * Corrige modalidad (Diario <-> Semanal <-> Quincenal <-> Mensual <-> Fecha fija), cuotas, tasa, capital
+   * y fecha de primera cuota sin necesidad de eliminar al cliente ni romper su historial/Base.
+   */
+  public async editUnpaidLoan(params: {
+    loanId: string;
+    principal: number;
+    interestRate: number;
+    installmentCount: number;
+    frequency: LoanFrequency;
+    firstDueDate?: string;
+    fixedDueDate?: string;
+    reason?: string;
+    userRole: UserRole;
+    userId: string;
+    todayStr?: string;
+  }): Promise<{
+    loan: Loan;
+    installments: Installment[];
+    paperworkFee: number;
+    keepInstallmentIds: string[];
+    prunedSurplus: boolean;
+  }> {
+    const isAuthorized =
+      params.userRole === 'ADMIN' ||
+      params.userRole === 'SUPERVISOR' ||
+      params.userRole === 'SUPER_ADMIN';
+    if (!isAuthorized) {
+      throw new Error(
+        'Acceso denegado: Solo el Administrador o Supervisor puede editar las condiciones de un crédito.'
+      );
+    }
+
+    const loanIdx = this.loans.findIndex((l) => l.id === params.loanId);
+    if (loanIdx === -1) {
+      throw new Error('El crédito especificado no existe.');
+    }
+    const loan = this.loans[loanIdx];
+    if (loan.status !== 'ACTIVE' && loan.status !== 'DEFAULTED') {
+      throw new Error('Solo se pueden editar créditos activos sin abonos.');
+    }
+    if (loan.previousLoanId || this.renewals.some((r) => r.previousLoanId === loan.id || r.newLoanId === loan.id)) {
+      throw new Error('Los créditos provenientes de una renovación no admiten edición directa.');
+    }
+
+    const completedPayments = this.payments.filter(
+      (p) => p.loanId === loan.id && p.status === 'COMPLETED'
+    );
+    if (completedPayments.length > 0) {
+      throw new Error(
+        `El crédito ya tiene ${completedPayments.length} abono(s) aplicado(s). Usa "Reprogramar día de pago" para mover fechas.`
+      );
+    }
+
+    const oldInstallments = this.installments.filter((i) => i.loanId === loan.id);
+    if (oldInstallments.some((i) => (i.paidAmount || 0) > 0)) {
+      throw new Error(
+        'El crédito tiene cuotas previamente pagadas (o cartulina migrada con abonos) y no puede reescribirse.'
+      );
+    }
+
+    const isMigrated = Boolean(
+      loan.notes?.startsWith('Migrado de cartulina física') ||
+        loan.notes?.startsWith('Migrado de cartulina fisica')
+    );
+    const todayStr = params.todayStr || this.activeSession?.date || getLocalTodayStr();
+    const loanDateStr = (loan.createdAt || loan.startDate || '').slice(0, 10);
+    if (
+      !isMigrated &&
+      loanDateStr &&
+      this.settlements.some(
+        (s) => s.routeId === loan.routeId && s.status === 'SETTLED' && (s.date === loanDateStr || s.date === todayStr)
+      )
+    ) {
+      throw new Error(
+        `No se puede editar este crédito porque la jornada ${loanDateStr} ya fue liquidada y cerrada.`
+      );
+    }
+
+    const isFixedDate = params.frequency === 'FIXED_DATE';
+    const effectiveCount = isFixedDate ? 1 : Math.round(Number(params.installmentCount) || 0);
+    if (!Number.isFinite(params.principal) || params.principal <= 0) {
+      throw new Error('El capital prestado debe ser mayor a $0.');
+    }
+    if (!Number.isFinite(params.interestRate) || params.interestRate < 0) {
+      throw new Error('La tasa de interés no puede ser negativa.');
+    }
+    if (!Number.isInteger(effectiveCount) || effectiveCount <= 0) {
+      throw new Error('La cantidad de cuotas debe ser un número entero mayor a 0.');
+    }
+
+    const excludeSundays = this.officeConfig.excludeSundays ?? true;
+    const rawFirst = (params.firstDueDate || (isFixedDate ? params.fixedDueDate : undefined) || '').trim();
+    let validatedFirstDueDate: string | undefined;
+    if (rawFirst) {
+      const dateCheck = validateAgreedFirstDueDate({
+        firstDueDateStr: rawFirst,
+        minDateStr: loan.startDate,
+        isCollector: false,
+        excludeSundays,
+      });
+      if (!dateCheck.valid) {
+        throw new Error(dateCheck.error || 'Fecha de primera cuota inválida.');
+      }
+      validatedFirstDueDate = dateCheck.normalizedDate;
+    }
+    const effectiveFixedDueDate = isFixedDate
+      ? (params.fixedDueDate?.trim() || validatedFirstDueDate || loan.fixedDueDate || loan.endDate)
+      : undefined;
+
+    const summary = calculateLoanSummary(params.principal, params.interestRate, effectiveCount);
+    const newInstallments = generateInstallments(
+      loan.id,
+      summary,
+      loan.startDate,
+      params.frequency,
+      {
+        defaultInterestRate: summary.interestRate,
+        defaultInstallmentsCount: summary.installmentCount,
+        defaultFrequency: params.frequency,
+        excludeSundays,
+        interestType: 'FLAT_INITIAL_CAPITAL',
+      },
+      effectiveFixedDueDate,
+      validatedFirstDueDate
+    );
+
+    const newEndDate =
+      isFixedDate && effectiveFixedDueDate
+        ? effectiveFixedDueDate
+        : newInstallments.length > 0
+        ? newInstallments[newInstallments.length - 1].dueDate
+        : loan.endDate;
+
+    const nowIso = new Date().toISOString();
+    const updatedLoan: Loan = {
+      ...loan,
+      principal: summary.principal,
+      interestRate: summary.interestRate,
+      interestAmount: summary.interestAmount,
+      totalAgreed: summary.totalAgreed,
+      installmentCount: summary.installmentCount,
+      installmentAmount: summary.installmentAmount,
+      frequency: params.frequency,
+      fixedDueDate: effectiveFixedDueDate,
+      endDate: newEndDate,
+      updatedAt: nowIso,
+    };
+
+    const keepIdsSet = new Set(newInstallments.map((i) => i.id));
+    const prunedSurplus = oldInstallments.some((oldInst) => !keepIdsSet.has(oldInst.id));
+
+    this.loans[loanIdx] = updatedLoan;
+    this.installments = [
+      ...this.installments.filter((i) => i.loanId !== loan.id),
+      ...newInstallments,
+    ];
+
+    let paperworkFee = 0;
+    if (!isMigrated) {
+      const isPaperworkEnabled = this.officeConfig.paperworkFeeEnabled ?? true;
+      paperworkFee = isPaperworkEnabled
+        ? calculatePaperworkFee(summary.principal, {
+            rate: this.officeConfig.paperworkRate || 5000,
+            base: 100000,
+            calculationMode: 'PROPORTIONAL',
+          })
+        : 0;
+      const principalChanged = summary.principal !== loan.principal;
+      const disbIdx = this.cashMovements.findIndex(
+        (cm) =>
+          cm.type === 'EXPENSE' &&
+          cm.category === 'LOAN_DISBURSEMENT' &&
+          cm.referenceId === loan.id
+      );
+      const customer = this.customers.find((c) => c.id === loan.customerId);
+      const custName = customer?.fullName || 'Cliente';
+
+      if (principalChanged) {
+        const netDisbursed = Math.max(0, summary.principal - paperworkFee);
+        const desc = `Desembolso crédito ${updatedLoan.loanNumber} (editado) a ${custName} (Capital: $${summary.principal}, Papelería: $${paperworkFee})`;
+        if (disbIdx >= 0) {
+          this.cashMovements[disbIdx] = {
+            ...this.cashMovements[disbIdx],
+            amount: netDisbursed,
+            description: desc,
+          };
+        } else if (netDisbursed > 0) {
+          this.cashMovements.unshift({
+            id: `cm-${Date.now()}-edit`,
+            routeId: loan.routeId,
+            collectorId: loan.collectorId || params.userId,
+            sessionId: this.activeSession?.id,
+            type: 'EXPENSE',
+            category: 'LOAN_DISBURSEMENT',
+            amount: netDisbursed,
+            referenceId: loan.id,
+            description: desc,
+            createdAt: `${todayStr} ${new Date().toLocaleTimeString('es-CO', {
+              hour12: false,
+              timeZone: 'America/Bogota',
+            })}`,
+          });
+        }
+      }
+    }
+
+    if (prunedSurplus && !this.pendingPrunedLoanIds.includes(loan.id)) {
+      this.pendingPrunedLoanIds.push(loan.id);
+    }
+
+    const audit: AuditLog = {
+      id: `audit-${Date.now()}-editloan`,
+      userId: params.userId,
+      timestamp: nowIso,
+      entity: 'LOAN',
+      entityId: loan.id,
+      action: 'UPDATE',
+      previousValue: JSON.stringify({
+        principal: loan.principal,
+        interestRate: loan.interestRate,
+        totalAgreed: loan.totalAgreed,
+        installmentCount: loan.installmentCount,
+        frequency: loan.frequency,
+        endDate: loan.endDate,
+      }),
+      newValue: JSON.stringify({
+        principal: updatedLoan.principal,
+        interestRate: updatedLoan.interestRate,
+        totalAgreed: updatedLoan.totalAgreed,
+        installmentCount: updatedLoan.installmentCount,
+        frequency: updatedLoan.frequency,
+        firstDueDate: newInstallments[0]?.dueDate,
+        endDate: updatedLoan.endDate,
+      }),
+      reason: params.reason?.trim() || 'Edición de condiciones en crédito sin abonos',
+    };
+    this.auditLogs.unshift(audit);
+
+    await Promise.all([
+      safeStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(this.loans)),
+      safeStorage.setItem(STORAGE_KEYS.INSTALLMENTS, JSON.stringify(this.installments)),
+      safeStorage.setItem(STORAGE_KEYS.CASH_MOVEMENTS, JSON.stringify(this.cashMovements)),
+      safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+      safeStorage.setItem(STORAGE_KEYS.PRUNED_LOANS, JSON.stringify(this.pendingPrunedLoanIds)),
+    ]);
+
+    this.notify();
+    return {
+      loan: updatedLoan,
+      installments: newInstallments,
+      paperworkFee,
+      keepInstallmentIds: newInstallments.map((i) => i.id),
+      prunedSurplus,
+    };
+  }
+
+  /**
+   * Spec 025: Reprogramar el día/fecha de pago de cuotas pendientes (EXCLUSIVO ADMIN / SUPERVISOR).
+   * Modifica únicamente `dueDate` en cuotas con `pendingAmount > 0` y `loan.endDate`,
+   * sin alterar cuotas pagadas, montos ni caja.
+   */
+  public async rescheduleLoanDueDates(params: {
+    loanId: string;
+    nextDueDate: string;
+    reason?: string;
+    userRole: UserRole;
+    userId: string;
+  }): Promise<{ loan: Loan; installments: Installment[]; updatedCount: number }> {
+    const isAuthorized =
+      params.userRole === 'ADMIN' ||
+      params.userRole === 'SUPERVISOR' ||
+      params.userRole === 'SUPER_ADMIN';
+    if (!isAuthorized) {
+      throw new Error(
+        'Acceso denegado: Solo el Administrador o Supervisor puede reprogramar las fechas de cobro.'
+      );
+    }
+
+    const loanIdx = this.loans.findIndex((l) => l.id === params.loanId);
+    if (loanIdx === -1) {
+      throw new Error('El crédito especificado no existe.');
+    }
+    const loan = this.loans[loanIdx];
+    if (loan.status !== 'ACTIVE' && loan.status !== 'DEFAULTED') {
+      throw new Error('Solo se pueden reprogramar fechas en créditos activos.');
+    }
+
+    const loanInstallments = this.installments
+      .filter((i) => i.loanId === loan.id)
+      .sort((a, b) => a.installmentNumber - b.installmentNumber);
+    const oldFirstPending = loanInstallments.find((i) => i.pendingAmount > 0 && i.status !== 'PAGADA');
+    if (!oldFirstPending) {
+      throw new Error('Este crédito no tiene cuotas pendientes por reprogramar.');
+    }
+
+    const excludeSundays = this.officeConfig.excludeSundays ?? true;
+    const {
+      updatedInstallments: updatedLoanInsts,
+      rescheduledCount: updatedCount,
+      newEndDate,
+    } = reschedulePendingInstallmentDates({
+      installments: loanInstallments,
+      frequency: loan.frequency,
+      nextPendingDueDateStr: params.nextDueDate,
+      excludeSundays,
+    });
+    if (updatedCount === 0) {
+      throw new Error('No se encontraron cuotas pendientes para reprogramar.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedLoan: Loan = {
+      ...loan,
+      endDate: newEndDate || loan.endDate,
+      fixedDueDate: loan.frequency === 'FIXED_DATE' ? newEndDate : loan.fixedDueDate,
+      updatedAt: nowIso,
+    };
+
+    const updatedMap = new Map(updatedLoanInsts.map((i) => [i.id, i]));
+    this.loans[loanIdx] = updatedLoan;
+    this.installments = this.installments.map((inst) => updatedMap.get(inst.id) || inst);
+
+    const newFirstPending = updatedLoanInsts.find((i) => i.pendingAmount > 0 && i.status !== 'PAGADA');
+    const audit: AuditLog = {
+      id: `audit-${Date.now()}-resched`,
+      userId: params.userId,
+      timestamp: nowIso,
+      entity: 'LOAN',
+      entityId: loan.id,
+      action: 'UPDATE',
+      previousValue: JSON.stringify({
+        nextDueDate: oldFirstPending.dueDate,
+        endDate: loan.endDate,
+      }),
+      newValue: JSON.stringify({
+        nextDueDate: newFirstPending?.dueDate || params.nextDueDate,
+        endDate: updatedLoan.endDate,
+        updatedCount,
+      }),
+      reason: params.reason?.trim() || 'Reprogramación de día de pago de cuotas pendientes',
+    };
+    this.auditLogs.unshift(audit);
+
+    await Promise.all([
+      safeStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(this.loans)),
+      safeStorage.setItem(STORAGE_KEYS.INSTALLMENTS, JSON.stringify(this.installments)),
+      safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+    ]);
+
+    this.notify();
+    return { loan: updatedLoan, installments: updatedLoanInsts, updatedCount };
   }
 
   /**

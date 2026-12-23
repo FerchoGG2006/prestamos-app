@@ -18,7 +18,10 @@ import {
   calculateRenewalDisbursement,
   calculateLoanSummary,
   calculatePaperworkFee,
+  computeDefaultFirstDueDate,
   getLocalTodayStr,
+  getNextAgreedWeekdayDate,
+  validateAgreedFirstDueDate,
 } from '../../core/domain/calculator';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { localStore } from '../../infrastructure/storage/local-store';
@@ -39,6 +42,7 @@ interface RenewalModalProps {
   loan: Loan | null;
   installments: Installment[];
   todayStr?: string;
+  baseAvailable?: number;
   isAdmin?: boolean;
   onClose: () => void;
   onSuccess: () => void;
@@ -50,6 +54,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
   loan,
   installments,
   todayStr = getLocalTodayStr(),
+  baseAvailable,
   isAdmin = false,
   onClose,
   onSuccess,
@@ -60,6 +65,10 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
   const [frequency, setFrequency] = useState<LoanFrequency>('DAILY');
   const [installmentCountStr, setInstallmentCountStr] = useState('30');
   const [fixedDueDateStr, setFixedDueDateStr] = useState<string>(() => addDaysToDate(todayStr, 7));
+  const [agreedFirstDueDateStr, setAgreedFirstDueDateStr] = useState<string>(() =>
+    computeDefaultFirstDueDate(todayStr, 'DAILY', localStore.getOfficeConfig().excludeSundays ?? true)
+  );
+  const [calendarTarget, setCalendarTarget] = useState<'FIXED_DATE' | 'FIRST_DUE'>('FIXED_DATE');
   const [calendarModalVisible, setCalendarModalVisible] = useState(false);
   const [calendarYear, setCalendarYear] = useState<number>(() => {
     try {
@@ -118,6 +127,9 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
           setInstallmentCountStr(String(loan.installmentCount || 30));
         }
       }
+      setAgreedFirstDueDateStr(
+        computeDefaultFirstDueDate(todayStr, initialFreq, localStore.getOfficeConfig().excludeSundays ?? true)
+      );
     }
   }, [visible, loan, todayStr]);
 
@@ -237,15 +249,37 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
     if (selectedFreq === 'FIXED_DATE' && !fixedDueDateStr) {
       setFixedDueDateStr(addDaysToDate(todayStr, 7));
     }
+    if (selectedFreq !== 'FIXED_DATE') {
+      setAgreedFirstDueDateStr(
+        computeDefaultFirstDueDate(todayStr, selectedFreq, officeConfig.excludeSundays ?? true)
+      );
+    }
   };
 
-  const openFixedCalendar = () => {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(fixedDueDateStr)) {
-      const [y, m] = fixedDueDateStr.split('-');
+  const formatShortDateEs = (isoDate: string): string => {
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+    const d = new Date(isoDate + 'T00:00:00');
+    const days = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    return `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]}`;
+  };
+
+  const openCalendarForTarget = (target: 'FIXED_DATE' | 'FIRST_DUE') => {
+    const base = target === 'FIRST_DUE' ? agreedFirstDueDateStr : fixedDueDateStr;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(base)) {
+      const [y, m] = base.split('-');
       setCalendarYear(parseInt(y, 10));
       setCalendarMonth(parseInt(m, 10) - 1);
     }
+    setCalendarTarget(target);
     setCalendarModalVisible(true);
+  };
+
+  const openFixedCalendar = () => openCalendarForTarget('FIXED_DATE');
+  const activeCalendarDate = calendarTarget === 'FIRST_DUE' ? agreedFirstDueDateStr : fixedDueDateStr;
+  const setActiveCalendarDate = (d: string) => {
+    if (calendarTarget === 'FIRST_DUE') setAgreedFirstDueDateStr(d);
+    else setFixedDueDateStr(d);
   };
 
   const quickPrincipals = [150000, 200000, 300000, 400000, 500000];
@@ -263,6 +297,18 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
     if (isFixedDate && !/^\d{4}-\d{2}-\d{2}$/.test(fixedDueDateStr.trim())) {
       Alert.alert('Fecha inválida', 'Seleccione o ingrese una fecha fija de vencimiento válida (YYYY-MM-DD).');
       return;
+    }
+    if (!isFixedDate) {
+      const dateCheck = validateAgreedFirstDueDate({
+        firstDueDateStr: agreedFirstDueDateStr.trim(),
+        minDateStr: todayStr,
+        isCollector: !isAdmin,
+        excludeSundays: officeConfig.excludeSundays ?? true,
+      });
+      if (!dateCheck.valid) {
+        Alert.alert('Fecha de primera cuota inválida', dateCheck.error || 'Fecha inválida');
+        return;
+      }
     }
     if (calculationError || renewalCalc.actualCashDisbursed <= 0) {
       Alert.alert(
@@ -289,7 +335,9 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
         installmentCount: effectiveInstallmentCount,
         frequency,
         fixedDueDate: isFixedDate ? fixedDueDateStr.trim() : undefined,
+        firstDueDate: !isFixedDate ? agreedFirstDueDateStr.trim() : undefined,
         collectorId: loan.collectorId,
+        callerRole: isAdmin ? 'ADMIN' : 'COBRADOR',
         todayStr,
         paperworkFee: renewalCalc.paperworkDeducted,
       });
@@ -661,9 +709,106 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                       </TouchableOpacity>
                     ))}
                   </View>
+
+                  {/* Fecha acordada de primera cuota en renovación */}
+                  <View
+                    style={{
+                      marginTop: 10,
+                      backgroundColor: '#F8FAFC',
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      padding: 10,
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
+                        Primera cuota acordada
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => openCalendarForTarget('FIRST_DUE')}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          backgroundColor: '#F5F3FF',
+                          borderWidth: 1,
+                          borderColor: '#DDD6FE',
+                          borderRadius: 8,
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                        }}
+                      >
+                        <Calendar size={12} color={COLORS.purple} />
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: COLORS.purple }}>
+                          {formatShortDateEs(agreedFirstDueDateStr)}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    {frequency === 'WEEKLY' && (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        {[
+                          { label: 'Lun', dow: 1 },
+                          { label: 'Mar', dow: 2 },
+                          { label: 'Mié', dow: 3 },
+                          { label: 'Jue', dow: 4 },
+                          { label: 'Vie', dow: 5 },
+                          { label: 'Sáb', dow: 6 },
+                        ].map((w) => {
+                          const target = getNextAgreedWeekdayDate(todayStr, w.dow);
+                          const selectedDow = /^\d{4}-\d{2}-\d{2}$/.test(agreedFirstDueDateStr)
+                            ? new Date(agreedFirstDueDateStr + 'T00:00:00').getDay()
+                            : -1;
+                          const active = selectedDow === w.dow;
+                          return (
+                            <TouchableOpacity
+                              key={w.dow}
+                              onPress={() => setAgreedFirstDueDateStr(target)}
+                              style={{
+                                flex: 1,
+                                minWidth: 42,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: active ? COLORS.purple : '#CBD5E1',
+                                backgroundColor: active ? COLORS.purple : '#FFFFFF',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : '#334155' }}>
+                                {w.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
                 </View>
               )}
             </View>
+
+            {baseAvailable !== undefined && renewalCalc.actualCashDisbursed > baseAvailable && (
+              <View
+                style={{
+                  backgroundColor: '#FEF2F2',
+                  borderWidth: 1.5,
+                  borderColor: '#FCA5A5',
+                  borderRadius: 12,
+                  padding: 10,
+                  marginBottom: 12,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '900', color: '#B91C1C' }}>
+                  Atención: esta renovación dejará tu Base en caja negativa
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#991B1B', marginTop: 2 }}>
+                  Base actual: {formatCOP(baseAvailable)} → Quedará en{' '}
+                  {formatCOP(baseAvailable - renewalCalc.actualCashDisbursed)}.
+                </Text>
+              </View>
+            )}
 
             {/* ERROR O RESUMEN FINANCIERO COMPLETO */}
             {calculationError ? (
@@ -749,7 +894,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                       <Text style={styles.infoLabel}>
                         {isFixedDate
                           ? `Fecha Fija (Vence ${fixedDueDateStr}):`
-                          : `Valor a Cobrar (${newSummary.installmentCount} cuotas):`}
+                          : `Valor a Cobrar (${newSummary.installmentCount} cuotas • 1ª: ${formatShortDateEs(agreedFirstDueDateStr)}):`}
                       </Text>
                       <Text
                         style={[
@@ -796,8 +941,14 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
           <View style={styles.calendarModalCard}>
             <View style={styles.calendarModalHeader}>
               <View style={{ flex: 1, minWidth: 0, paddingRight: 10 }}>
-                <Text style={styles.calendarModalTitle}>Fecha Fija de Pago</Text>
-                <Text style={styles.calendarModalSubtitle}>Selecciona el día acordado para el pago único</Text>
+                <Text style={styles.calendarModalTitle}>
+                  {calendarTarget === 'FIRST_DUE' ? 'Primera Cuota Acordada' : 'Fecha Fija de Pago'}
+                </Text>
+                <Text style={styles.calendarModalSubtitle}>
+                  {calendarTarget === 'FIRST_DUE'
+                    ? 'Selecciona la fecha de la primera cuota del crédito renovado'
+                    : 'Selecciona el día acordado para el pago único'}
+                </Text>
               </View>
               <TouchableOpacity
                 onPress={() => setCalendarModalVisible(false)}
@@ -862,7 +1013,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                   const mStr = String(calendarMonth + 1).padStart(2, '0');
                   const dStr = String(day).padStart(2, '0');
                   const cellDate = `${calendarYear}-${mStr}-${dStr}`;
-                  const isSelected = fixedDueDateStr === cellDate;
+                  const isSelected = activeCalendarDate === cellDate;
                   const isToday = todayStr === cellDate;
                   cells.push(
                     <TouchableOpacity
@@ -872,7 +1023,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                         isSelected && styles.calendarDayCellSelected,
                         isToday && !isSelected && styles.calendarDayCellToday,
                       ]}
-                      onPress={() => setFixedDueDateStr(cellDate)}
+                      onPress={() => setActiveCalendarDate(cellDate)}
                     >
                       <Text
                         style={[
@@ -903,10 +1054,10 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                     key={item.days}
                     style={[
                       styles.calendarQuickPill,
-                      fixedDueDateStr === target && styles.calendarQuickPillActive,
+                      activeCalendarDate === target && styles.calendarQuickPillActive,
                     ]}
                     onPress={() => {
-                      setFixedDueDateStr(target);
+                      setActiveCalendarDate(target);
                       const [y, m] = target.split('-');
                       setCalendarYear(parseInt(y, 10));
                       setCalendarMonth(parseInt(m, 10) - 1);
@@ -915,7 +1066,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
                     <Text
                       style={[
                         styles.calendarQuickPillText,
-                        fixedDueDateStr === target && styles.calendarQuickPillTextActive,
+                        activeCalendarDate === target && styles.calendarQuickPillTextActive,
                       ]}
                     >
                       {item.label}
@@ -927,7 +1078,8 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
 
             <View style={styles.calendarFooterRow}>
               <Text style={styles.calendarFooterPreview}>
-                Fecha fija: <Text style={{ fontWeight: '800', color: COLORS.purple }}>{fixedDueDateStr}</Text>
+                {calendarTarget === 'FIRST_DUE' ? '1ª cuota: ' : 'Fecha fija: '}
+                <Text style={{ fontWeight: '800', color: COLORS.purple }}>{activeCalendarDate}</Text>
               </Text>
               <TouchableOpacity
                 style={styles.calendarConfirmBtn}

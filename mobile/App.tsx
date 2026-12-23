@@ -138,6 +138,7 @@ import { ExpenseModal } from './src/presentation/components/ExpenseModal';
 import { OfficeConfigModal } from './src/presentation/components/OfficeConfigModal';
 import { RecaudoModal, RecaudoModalTab } from './src/presentation/components/RecaudoModal';
 import { CustomerOptionsModal } from './src/presentation/components/CustomerOptionsModal';
+import { EditLoanModal, EditLoanModalMode } from './src/presentation/components/EditLoanModal';
 import { ConfirmDeleteCustomerModal } from './src/presentation/components/ConfirmDeleteCustomerModal';
 import { EditCustomerModal } from './src/presentation/components/EditCustomerModal';
 import { ErrorBoundary } from './src/presentation/components/ErrorBoundary';
@@ -615,8 +616,14 @@ function MainApp({
   const [visibleDirectoryLimit, setVisibleDirectoryLimit] = useState<number>(40);
   const [isStoreHydrating, setIsStoreHydrating] = useState<boolean>(true);
   const [customerFilterTab, setCustomerFilterTab] = useState<
-    'ALL' | 'ACTIVE' | 'UP_TO_DATE' | 'OVERDUE' | 'NO_LOAN'
+    'ALL' | 'ACTIVE' | 'UP_TO_DATE' | 'OVERDUE' | 'NO_LOAN' | 'ARCHIVED'
   >('ALL');
+  const [editLoanModalData, setEditLoanModalData] = useState<{
+    visible: boolean;
+    mode: EditLoanModalMode;
+    customer: Customer | null;
+    loan: Loan | null;
+  }>({ visible: false, mode: 'EDIT_UNPAID', customer: null, loan: null });
   const [preselectedLoanCustomerId, setPreselectedLoanCustomerId] = useState<string>('');
   const [newLoanInitialFrequency, setNewLoanInitialFrequency] = useState<LoanFrequency>('DAILY');
   const [newLoanInitialFixedDate, setNewLoanInitialFixedDate] = useState<string>('');
@@ -1030,6 +1037,7 @@ function MainApp({
       ? customers
       : customers.filter((c) => (c.routeId || fallbackRouteId) === effectiveRouteFilter);
   const routeScopedCustomers = allRouteCustomers.filter((c) => c.status !== 'INACTIVE');
+  const archivedRouteCustomers = allRouteCustomers.filter((c) => c.status === 'INACTIVE');
 
   const routeScopedCustomerIds = new Set(allRouteCustomers.map((c) => c.id));
   const routeScopedLoans =
@@ -1141,6 +1149,33 @@ function MainApp({
   const canCreateLoans = isAdminUser || officeConfig.allowRouteNewLoans !== false;
   const canRecordExpenses = isAdminUser || officeConfig.allowCollectorExpenses !== false;
 
+  const handleOpenEditUnpaidLoan = (customer: Customer, loan: Loan) => {
+    if (!isAdminUser) return;
+    setEditLoanModalData({ visible: true, mode: 'EDIT_UNPAID', customer, loan });
+  };
+
+  const handleOpenRescheduleLoan = (customer: Customer, loan: Loan) => {
+    if (!isAdminUser) return;
+    setEditLoanModalData({ visible: true, mode: 'RESCHEDULE_DATES', customer, loan });
+  };
+
+  const handleReactivateCustomer = async (customer: Customer) => {
+    if (!isAdminUser) return;
+    try {
+      await localStore.reactivateCustomer(
+        customer.id,
+        currentUser?.role || 'ADMIN',
+        currentUser?.id,
+        'Reactivado desde el directorio móvil por Administrador'
+      );
+      syncFromStore();
+      cloudSyncEngine.scheduleRealtimeSync(150);
+      showToast(`Cliente ${customer.fullName} reactivado en la ruta.`);
+    } catch (err: any) {
+      Alert.alert('No se pudo reactivar', err?.message || 'Error al reactivar el cliente.');
+    }
+  };
+
   // Props compartidas por el Dashboard (botón central) y la Hoja de Ruta
   const collectionsViewProps = {
     customers: routeScopedCustomers,
@@ -1172,6 +1207,8 @@ function MainApp({
     activeRouteLabel,
     onOpenRouteSelector: isAdminUser ? () => setRouteSelectorVisible(true) : undefined,
     onOpenCapitalConfig: () => openOfficeConfig('CAPITAL'),
+    onEditUnpaidLoan: isAdminUser ? handleOpenEditUnpaidLoan : undefined,
+    onRescheduleLoan: isAdminUser ? handleOpenRescheduleLoan : undefined,
     onCancelLoan: isAdminUser ? handleCancelUnpaidLoan : undefined,
     onDeleteCustomer: isAdminUser ? handleDeleteCustomer : undefined,
     onEditCustomer: handleOpenEditCustomer,
@@ -1518,7 +1555,9 @@ function MainApp({
           />
         ) : collectorTab === 'CLIENTES' ? (() => {
           const q = debouncedCustomerSearch.trim().toLowerCase();
-          const filteredCustomers = routeScopedCustomers.filter((c) => {
+          const isViewingArchived = isAdminUser && customerFilterTab === 'ARCHIVED';
+          const sourceCustomerList = isViewingArchived ? archivedRouteCustomers : routeScopedCustomers;
+          const filteredCustomers = sourceCustomerList.filter((c) => {
             if (q) {
               const matchName = c.fullName?.toLowerCase().includes(q);
               const matchDoc = c.documentNumber?.toLowerCase().includes(q);
@@ -1531,6 +1570,7 @@ function MainApp({
                 return false;
               }
             }
+            if (isViewingArchived) return true;
 
             const activeLoan = routeScopedLoans.find(
               (l) => l.customerId === c.id && l.status === 'ACTIVE'
@@ -1699,6 +1739,25 @@ function MainApp({
                       Sin Crédito ({noLoanCount})
                     </Text>
                   </TouchableOpacity>
+
+                  {isAdminUser && (
+                    <TouchableOpacity
+                      style={[
+                        styles.filterChip,
+                        customerFilterTab === 'ARCHIVED' && styles.filterChipActive,
+                      ]}
+                      onPress={() => setCustomerFilterTab('ARCHIVED')}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          customerFilterTab === 'ARCHIVED' && styles.filterChipTextActive,
+                        ]}
+                      >
+                        Archivados ({archivedRouteCustomers.length})
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </ScrollView>
               </View>
 
@@ -1825,11 +1884,13 @@ function MainApp({
                                         },
                                       ]}
                                     >
-                                      {activeLoan
-                                        ? isOverdue
-                                          ? `! Mora • ${activeLoan.loanNumber}`
-                                          : `Al Día • ${activeLoan.loanNumber}`
-                                        : '○ Libre'}
+                                      {c.status === 'INACTIVE'
+                                        ? 'Archivado'
+                                        : activeLoan
+                                          ? isOverdue
+                                            ? `! Mora • ${activeLoan.loanNumber}`
+                                            : `Al Día • ${activeLoan.loanNumber}`
+                                          : '○ Libre'}
                                     </Text>
                                   </View>
                                 </View>
@@ -1843,6 +1904,24 @@ function MainApp({
 
                             {/* Acciones Ejecutivas Compactas en la misma fila */}
                             <View style={styles.customerInlineActions}>
+                              {c.status === 'INACTIVE' && isAdminUser && (
+                                <TouchableOpacity
+                                  style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 6,
+                                    borderRadius: 8,
+                                    backgroundColor: '#DCFCE7',
+                                    borderWidth: 1,
+                                    borderColor: '#86EFAC',
+                                  }}
+                                  activeOpacity={0.75}
+                                  onPress={() => handleReactivateCustomer(c)}
+                                >
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#166534' }}>
+                                    Reactivar
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
                               <TouchableOpacity
                                 style={[styles.inlineIconBtn, { backgroundColor: '#F0FDFA', borderColor: '#CCFBF1' }]}
                                 activeOpacity={0.7}
@@ -2346,6 +2425,7 @@ function MainApp({
         loan={renewalModalData.loan}
         installments={installments}
         todayStr={todayStr}
+        baseAvailable={routeMetrics.cashAvailableInHand}
         isAdmin={userRole === 'ADMIN'}
         onClose={() =>
           setRenewalModalData({ visible: false, customer: null, loan: null })
@@ -2459,8 +2539,30 @@ function MainApp({
           setNonPaymentModalData({ visible: true, customer: c, loan })
         }
         isAdmin={userRole === 'ADMIN'}
+        onEditUnpaidLoan={userRole === 'ADMIN' ? handleOpenEditUnpaidLoan : undefined}
+        onRescheduleLoan={userRole === 'ADMIN' ? handleOpenRescheduleLoan : undefined}
         onCancelLoan={userRole === 'ADMIN' ? handleCancelUnpaidLoan : undefined}
+        onReactivateCustomer={userRole === 'ADMIN' ? handleReactivateCustomer : undefined}
         onDeleteCustomer={userRole === 'ADMIN' ? handleDeleteCustomer : undefined}
+      />
+
+      <EditLoanModal
+        visible={editLoanModalData.visible}
+        mode={editLoanModalData.mode}
+        customer={editLoanModalData.customer}
+        loan={editLoanModalData.loan}
+        installments={installments}
+        todayStr={todayStr}
+        userRole={currentUser?.role || userRole}
+        userId={currentUser?.id || 'usr-adm-1'}
+        onClose={() =>
+          setEditLoanModalData({ visible: false, mode: 'EDIT_UNPAID', customer: null, loan: null })
+        }
+        onSuccess={(msg) => {
+          syncFromStore();
+          cloudSyncEngine.scheduleRealtimeSync(150);
+          showToast(msg);
+        }}
       />
 
       <ConfirmDeleteCustomerModal

@@ -114,6 +114,8 @@ interface TodayCollectionsViewProps {
   /** Filtro de estado con el que abre la hoja de ruta (ej. 'PROMESAS' desde la campana). */
   initialFilter?: FilterType;
   onOpenCapitalConfig?: () => void;
+  onEditUnpaidLoan?: (customer: Customer, loan: Loan) => void;
+  onRescheduleLoan?: (customer: Customer, loan: Loan) => void;
   onCancelLoan?: (customer: Customer, loan: Loan) => void;
   onDeleteCustomer?: (customer: Customer, force?: boolean) => void;
   onEditCustomer?: (customer: Customer) => void;
@@ -175,6 +177,8 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   onOpenRouteSelector,
   initialFilter = 'TODOS',
   onOpenCapitalConfig,
+  onEditUnpaidLoan,
+  onRescheduleLoan,
   onCancelLoan,
   onDeleteCustomer,
   onEditCustomer,
@@ -2440,6 +2444,8 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         onPromiseLoan={(c, l) => onPromiseCustomer && onPromiseCustomer(c, l)}
         onNonPayment={(c, l) => onNonPaymentCustomer && onNonPaymentCustomer(c, l)}
         onRenewLoan={(c, l) => onRenewCustomer && onRenewCustomer(c, l)}
+        onEditUnpaidLoan={isAdminMode ? onEditUnpaidLoan : undefined}
+        onRescheduleLoan={isAdminMode ? onRescheduleLoan : undefined}
         onCancelLoan={isAdminMode ? onCancelLoan : undefined}
         onDeleteCustomer={isAdminMode ? onDeleteCustomer : undefined}
       />

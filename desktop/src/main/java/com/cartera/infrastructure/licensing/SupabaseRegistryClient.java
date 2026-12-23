@@ -751,6 +751,43 @@ public class SupabaseRegistryClient {
         }
     }
 
+    /**
+     * Spec 025: Poda en Supabase las cuotas sobrantes de un crédito sin abonos tras editarlo en Desktop.
+     */
+    public boolean replaceUnpaidLoanInstallments(
+            String supabaseUrl,
+            String apiKey,
+            String loanId,
+            List<String> keepInstallmentIds
+    ) {
+        try {
+            validateConnection(supabaseUrl, apiKey);
+            if (activeSessionToken == null || activeSessionToken.isBlank()
+                    || loanId == null || loanId.isBlank()
+                    || keepInstallmentIds == null || keepInstallmentIds.isEmpty()) {
+                return false;
+            }
+            String url = normalizeBaseUrl(supabaseUrl) + "/rest/v1/rpc/replace_unpaid_loan_installments";
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("p_loan_id", loanId.trim());
+            ArrayNode keepArr = body.putArray("p_keep_installment_ids");
+            for (String id : keepInstallmentIds) {
+                if (id != null && !id.isBlank()) {
+                    keepArr.add(id.trim());
+                }
+            }
+            HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 400) return false;
+            JsonNode root = objectMapper.readTree(resp.body());
+            return root.path("ok").asBoolean(false);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private HttpRequest.Builder baseRequest(String url, String apiKey, String sessionToken, String vendorKey) {
         HttpRequest.Builder b = HttpRequest.newBuilder()
                 .uri(URI.create(url))

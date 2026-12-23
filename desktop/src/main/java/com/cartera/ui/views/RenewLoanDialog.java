@@ -6,6 +6,7 @@ import com.cartera.infrastructure.persistence.entity.LoanEntity;
 import com.cartera.infrastructure.persistence.repository.InstallmentRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
 import com.cartera.infrastructure.security.UserSessionContext;
+import com.cartera.loans.application.CreateLoanUseCase;
 import com.cartera.loans.domain.LoanCalculator;
 import com.cartera.renewals.application.RenewLoanUseCase;
 import com.cartera.renewals.application.RenewLoanUseCase.RenewLoanCommand;
@@ -23,7 +24,9 @@ import javafx.stage.Stage;
 
 import java.math.BigDecimal;
 import java.text.NumberFormat;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -54,6 +57,10 @@ public class RenewLoanDialog extends Stage {
     private final DatePicker dpStartDate = new DatePicker(LocalDate.now());
     private final Label lblStartDate = new Label("Fecha Inicio *");
     private final HBox boxFixedDateQuick = new HBox(6);
+    private final DatePicker dpFirstDueDate = new DatePicker(LocalDate.now().plusDays(1));
+    private final VBox boxFirstDueDate = new VBox(5);
+    private final HBox rowFirstDueWeekdays = new HBox(5);
+    private boolean updatingFirstDue = false;
 
     private final Label lblCurrentBalance = new Label("$ 0");
     private final Label lblPaperworkFee = new Label("$ 0");
@@ -212,7 +219,18 @@ public class RenewLoanDialog extends Stage {
             applyFrequencyUi(val);
             recalculateNet();
         });
-        dpStartDate.valueProperty().addListener((obs, old, val) -> recalculateNet());
+        dpStartDate.valueProperty().addListener((obs, old, val) -> {
+            syncDefaultRenewalFirstDue();
+            rebuildRenewalWeekdayButtons();
+            recalculateNet();
+        });
+        dpFirstDueDate.getStyleClass().add("search-field");
+        dpFirstDueDate.valueProperty().addListener((obs, old, val) -> {
+            if (!updatingFirstDue) {
+                rebuildRenewalWeekdayButtons();
+                recalculateNet();
+            }
+        });
 
         setupField(grid, "Nuevo Capital Solicitado ($) *", txtNewPrincipal, 0, 0);
         setupField(grid, "Interés TOTAL del plazo (%) *", txtInterestPercent, 1, 0);
@@ -228,6 +246,13 @@ public class RenewLoanDialog extends Stage {
         }
         VBox boxStartDate = new VBox(4, lblStartDate, dpStartDate, boxFixedDateQuick);
         grid.add(boxStartDate, 0, 2);
+
+        Label lblFirstDue = new Label("Primera cuota acordada");
+        lblFirstDue.setStyle("-fx-text-fill: #0f766e; -fx-font-size: 11px; -fx-font-weight: bold;");
+        rowFirstDueWeekdays.setAlignment(Pos.CENTER_LEFT);
+        boxFirstDueDate.setStyle("-fx-background-color: #f0fdfa; -fx-padding: 8 10; -fx-background-radius: 8; -fx-border-color: #99f6e4; -fx-border-radius: 8;");
+        boxFirstDueDate.getChildren().setAll(lblFirstDue, dpFirstDueDate, rowFirstDueWeekdays);
+        grid.add(boxFirstDueDate, 0, 3, 2, 1);
 
         applyFrequencyUi(cmbFrequency.getValue());
 
@@ -295,6 +320,8 @@ public class RenewLoanDialog extends Stage {
             lblStartDate.setText("Fecha Fija de Pago Único *");
             boxFixedDateQuick.setVisible(true);
             boxFixedDateQuick.setManaged(true);
+            boxFirstDueDate.setVisible(false);
+            boxFirstDueDate.setManaged(false);
             if (dpStartDate.getValue() == null || dpStartDate.getValue().equals(LocalDate.now())) {
                 dpStartDate.setValue(LocalDate.now().plusDays(7));
             }
@@ -312,6 +339,50 @@ public class RenewLoanDialog extends Stage {
             lblStartDate.setText("Fecha Inicio *");
             boxFixedDateQuick.setVisible(false);
             boxFixedDateQuick.setManaged(false);
+            boxFirstDueDate.setVisible(true);
+            boxFirstDueDate.setManaged(true);
+            syncDefaultRenewalFirstDue();
+            rebuildRenewalWeekdayButtons();
+        }
+    }
+
+    private void syncDefaultRenewalFirstDue() {
+        LocalDate start = dpStartDate.getValue() != null ? dpStartDate.getValue() : LocalDate.now();
+        String freq = cmbFrequency.getValue() != null ? cmbFrequency.getValue() : "DIARIO";
+        if (CreateLoanUseCase.isFixedDateFrequency(freq)) return;
+        boolean excludeSundays = settingRepository == null || settingRepository.findById("exclude_sundays")
+                .map(s -> !"false".equalsIgnoreCase(s.getSettingValue())).orElse(true);
+        updatingFirstDue = true;
+        try {
+            dpFirstDueDate.setValue(CreateLoanUseCase.stepDate(start, freq, 1, excludeSundays));
+        } finally {
+            updatingFirstDue = false;
+        }
+    }
+
+    private void rebuildRenewalWeekdayButtons() {
+        rowFirstDueWeekdays.getChildren().clear();
+        String freq = cmbFrequency.getValue() != null ? cmbFrequency.getValue().trim().toUpperCase() : "DIARIO";
+        if (!"SEMANAL".equals(freq)) {
+            rowFirstDueWeekdays.setVisible(false);
+            rowFirstDueWeekdays.setManaged(false);
+            return;
+        }
+        rowFirstDueWeekdays.setVisible(true);
+        rowFirstDueWeekdays.setManaged(true);
+        LocalDate baseDate = dpStartDate.getValue() != null ? dpStartDate.getValue() : LocalDate.now();
+        LocalDate selected = dpFirstDueDate.getValue() != null ? dpFirstDueDate.getValue() : baseDate.plusWeeks(1);
+        DayOfWeek[] dows = {DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY, DayOfWeek.SATURDAY};
+        String[] labels = {"Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"};
+        for (int i = 0; i < dows.length; i++) {
+            DayOfWeek dow = dows[i];
+            boolean active = selected.getDayOfWeek() == dow;
+            Button btn = new Button(labels[i]);
+            btn.setStyle(active
+                    ? "-fx-background-color: #0f766e; -fx-text-fill: white; -fx-font-weight: 900; -fx-font-size: 11px; -fx-padding: 3 8; -fx-background-radius: 6; -fx-cursor: hand;"
+                    : "-fx-background-color: #ffffff; -fx-text-fill: #334155; -fx-font-weight: bold; -fx-font-size: 11px; -fx-padding: 3 8; -fx-background-radius: 6; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-cursor: hand;");
+            btn.setOnAction(e -> dpFirstDueDate.setValue(CreateLoanUseCase.nextAgreedWeekday(baseDate, dow)));
+            rowFirstDueWeekdays.getChildren().add(btn);
         }
     }
 
@@ -368,9 +439,11 @@ public class RenewLoanDialog extends Stage {
         BigDecimal ratePct = new BigDecimal(txtInterestPercent.getText().trim().replace(',', '.'));
         BigDecimal rate = ratePct.movePointLeft(2);
         BigDecimal total = new Money(principal).add(new Money(principal).multiply(rate)).amount();
+        boolean isFixed = CreateLoanUseCase.isFixedDateFrequency(cmbFrequency.getValue());
         return new RenewLoanCommand(currentLoan.getId(), principal, rate, total,
                 Integer.parseInt(txtInstallmentCount.getText().trim()), cmbFrequency.getValue(), dpStartDate.getValue(),
-                computeConfiguredPaperwork(principal), UserSessionContext.requireSession().userId());
+                computeConfiguredPaperwork(principal), UserSessionContext.requireSession().userId())
+                .withFirstDueDate(isFixed ? null : dpFirstDueDate.getValue());
     }
 
     private void showFeedback(String message) {
@@ -398,6 +471,9 @@ public class RenewLoanDialog extends Stage {
                     + "\nInterés nuevo: " + CURRENCY.format(q.interest().amount())
                     + "\nNeto a entregar: " + CURRENCY.format(q.actualCashDisbursed().amount())
                     + "\nNueva deuda: " + CURRENCY.format(q.totalAgreed().amount())
+                    + (CreateLoanUseCase.isFixedDateFrequency(cmbFrequency.getValue()) || dpFirstDueDate.getValue() == null
+                            ? ""
+                            : "\nPrimera cuota acordada: " + dpFirstDueDate.getValue().format(DateTimeFormatter.ofPattern("dd/MM/yyyy")))
                     + "\nBase después: " + CURRENCY.format(q.cashAfter().amount())
                     + "\nCartera después: " + CURRENCY.format(q.debtAfter().amount())
                     + "\nAdministrativo después: " + CURRENCY.format(q.administrativeAfter().amount()));
@@ -454,7 +530,7 @@ public class RenewLoanDialog extends Stage {
                     q.paperworkDeducted().amount(),
                     q.actualCashDisbursed().amount(),
                     q.priorBalanceDeducted().amount(),
-                    "",
+                    !isFixed && dpFirstDueDate.getValue() != null ? dpFirstDueDate.getValue().toString() : "",
                     isFixed && dpStartDate.getValue() != null ? dpStartDate.getValue().toString() : "",
                     UserSessionContext.getSession().map(s -> s.fullName()).orElse("Oficina"),
                     footerMsg,

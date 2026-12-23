@@ -122,11 +122,12 @@ export function generateInstallments(
   startDateStr: string, // YYYY-MM-DD
   frequency: LoanFrequency = 'DAILY',
   config: LoanBusinessConfig = DEFAULT_BUSINESS_CONFIG.loan,
-  fixedDueDate?: string
+  fixedDueDate?: string,
+  firstDueDateStr?: string
 ): Installment[] {
   // Modalidad Pago Único a Fecha Fija
   if (frequency === 'FIXED_DATE') {
-    const finalDueDate = fixedDueDate || startDateStr;
+    const finalDueDate = fixedDueDate || firstDueDateStr || startDateStr;
     return [
       {
         id: `${loanId}-cuota-1`,
@@ -142,25 +143,29 @@ export function generateInstallments(
   }
 
   const installments: Installment[] = [];
-  const currentDate = new Date(startDateStr + 'T00:00:00');
+  const hasExplicitFirstDue = Boolean(firstDueDateStr && /^\d{4}-\d{2}-\d{2}$/.test(firstDueDateStr.trim()));
+  const anchorIso = hasExplicitFirstDue ? firstDueDateStr!.trim() : '';
+  const currentDate = new Date((hasExplicitFirstDue ? anchorIso : startDateStr) + 'T00:00:00');
 
-  // Regla de Negocio: La primera fecha de cobro se genera desde el día siguiente (DIARIO),
-  // semana siguiente (SEMANAL), quincena siguiente (QUINCENAL) o mes siguiente (MENSUAL)
-  // respecto al día en que se originó el crédito (startDateStr).
-  switch (frequency) {
-    case 'WEEKLY':
-      currentDate.setDate(currentDate.getDate() + 7);
-      break;
-    case 'BIWEEKLY':
-      currentDate.setDate(currentDate.getDate() + 15);
-      break;
-    case 'MONTHLY':
-      currentDate.setMonth(currentDate.getMonth() + 1);
-      break;
-    case 'DAILY':
-    default:
-      currentDate.setDate(currentDate.getDate() + 1);
-      break;
+  // Regla de Negocio: Si no se pactó una fecha explícita de primera cuota,
+  // la primera fecha de cobro se genera desde el día siguiente (DIARIO),
+  // semana siguiente (SEMANAL), quincena siguiente (QUINCENAL) o mes siguiente (MENSUAL).
+  if (!hasExplicitFirstDue) {
+    switch (frequency) {
+      case 'WEEKLY':
+        currentDate.setDate(currentDate.getDate() + 7);
+        break;
+      case 'BIWEEKLY':
+        currentDate.setDate(currentDate.getDate() + 15);
+        break;
+      case 'MONTHLY':
+        currentDate.setMonth(currentDate.getMonth() + 1);
+        break;
+      case 'DAILY':
+      default:
+        currentDate.setDate(currentDate.getDate() + 1);
+        break;
+    }
   }
 
   const formatLocalDate = (d: Date): string => {
@@ -169,6 +174,12 @@ export function generateInstallments(
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
   };
+
+  let monthlyAnchorIso = formatLocalDate(currentDate);
+  if (config.excludeSundays && currentDate.getDay() === 0) {
+    currentDate.setDate(currentDate.getDate() + 1);
+    monthlyAnchorIso = formatLocalDate(currentDate);
+  }
 
   let count = 0;
   while (count < summary.installmentCount) {
@@ -207,9 +218,12 @@ export function generateInstallments(
       case 'BIWEEKLY':
         currentDate.setDate(currentDate.getDate() + 15);
         break;
-      case 'MONTHLY':
-        currentDate.setMonth(currentDate.getMonth() + 1);
+      case 'MONTHLY': {
+        const nextMonthly = addMonthsClamped(monthlyAnchorIso, count);
+        const [ny, nm, nd] = nextMonthly.split('-').map(Number);
+        currentDate.setFullYear(ny, nm - 1, nd);
         break;
+      }
       case 'DAILY':
       default:
         currentDate.setDate(currentDate.getDate() + 1);
@@ -247,6 +261,173 @@ export function getUpcomingWeekdayDate(todayStr: string, targetDayOfWeek: number
   const diff = (targetDayOfWeek - currentDow + 7) % 7;
   base.setDate(base.getDate() + diff);
   return formatIsoDate(base);
+}
+
+/**
+ * Para préstamos nuevos y renovaciones: retorna la fecha acordada de primera cuota para un día de la semana.
+ * Si el día elegido coincide con el día de desembolso (ej. prestar sábado y pagar los sábados),
+ * salta +7 días al sábado siguiente; si es otro día (ej. prestar miércoles y pagar los sábados),
+ * retorna el sábado de esa misma semana (+3 días).
+ */
+export function getNextAgreedWeekdayDate(baseDateStr: string, targetDayOfWeek: number): string {
+  const base = new Date(baseDateStr + 'T00:00:00');
+  const currentDow = base.getDay();
+  const rawDiff = (targetDayOfWeek - currentDow + 7) % 7;
+  const diff = rawDiff === 0 ? 7 : rawDiff;
+  base.setDate(base.getDate() + diff);
+  return formatIsoDate(base);
+}
+
+/**
+ * Calcula la fecha estándar de primera cuota para una modalidad dada, respetando excludeSundays.
+ */
+export function computeDefaultFirstDueDate(
+  startDateStr: string,
+  frequency: LoanFrequency,
+  excludeSundays: boolean = true
+): string {
+  if (frequency === 'FIXED_DATE') {
+    return stepScheduleDate(startDateStr, 'WEEKLY', 1, excludeSundays);
+  }
+  const d = new Date(startDateStr + 'T00:00:00');
+  switch (frequency) {
+    case 'WEEKLY':
+      d.setDate(d.getDate() + 7);
+      break;
+    case 'BIWEEKLY':
+      d.setDate(d.getDate() + 15);
+      break;
+    case 'MONTHLY': {
+      const m = addMonthsClamped(startDateStr, 1);
+      const md = new Date(m + 'T00:00:00');
+      if (excludeSundays && md.getDay() === 0) md.setDate(md.getDate() + 1);
+      return formatIsoDate(md);
+    }
+    case 'DAILY':
+    default:
+      d.setDate(d.getDate() + 1);
+      break;
+  }
+  if (excludeSundays && d.getDay() === 0) {
+    d.setDate(d.getDate() + 1);
+  }
+  return formatIsoDate(d);
+}
+
+/**
+ * Valida la fecha acordada de primera cuota según rol y política de domingos.
+ * - Nunca permite fechas pasadas (< minDateStr) en préstamos nuevos/renovaciones.
+ * - Para Cobrador limita a máximo +45 días para prevenir errores de digitación.
+ * - Si excludeSundays está activo, ajusta o advierte si cae en domingo.
+ */
+export function validateAgreedFirstDueDate(params: {
+  firstDueDateStr: string;
+  minDateStr: string;
+  isCollector: boolean;
+  excludeSundays?: boolean;
+  maxCollectorDaysAhead?: number;
+}): { valid: boolean; normalizedDate: string; error?: string } {
+  const clean = (params.firstDueDateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return { valid: false, normalizedDate: clean, error: 'Ingrese una fecha de primera cuota válida (YYYY-MM-DD).' };
+  }
+  if (clean < params.minDateStr) {
+    return {
+      valid: false,
+      normalizedDate: clean,
+      error: `La primera cuota (${clean}) no puede ser anterior a la fecha del crédito (${params.minDateStr}).`,
+    };
+  }
+  const maxDays = params.maxCollectorDaysAhead ?? 45;
+  if (params.isCollector) {
+    const start = new Date(params.minDateStr + 'T00:00:00');
+    const chosen = new Date(clean + 'T00:00:00');
+    const diffDays = Math.round((chosen.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays > maxDays) {
+      return {
+        valid: false,
+        normalizedDate: clean,
+        error: `Como cobrador, la fecha de primera cuota no puede superar ${maxDays} días desde hoy.`,
+      };
+    }
+  }
+  const chosenDate = new Date(clean + 'T00:00:00');
+  if ((params.excludeSundays ?? true) && chosenDate.getDay() === 0) {
+    chosenDate.setDate(chosenDate.getDate() + 1);
+    return { valid: true, normalizedDate: formatIsoDate(chosenDate) };
+  }
+  return { valid: true, normalizedDate: clean };
+}
+
+/**
+ * Reprograma únicamente las fechas de vencimiento de las cuotas pendientes (pendingAmount > 0)
+ * a partir de una nueva próxima fecha acordada, preservando intactas las cuotas ya pagadas,
+ * los montos y el estado contable.
+ */
+export function reschedulePendingInstallmentDates(params: {
+  installments: Installment[];
+  frequency: LoanFrequency;
+  nextPendingDueDateStr: string;
+  excludeSundays?: boolean;
+}): { updatedInstallments: Installment[]; newEndDate: string; rescheduledCount: number } {
+  const excludeSundays = params.excludeSundays ?? true;
+  const sorted = [...params.installments].sort((a, b) => a.installmentNumber - b.installmentNumber);
+  const pendingIndices: number[] = [];
+  sorted.forEach((inst, idx) => {
+    if ((inst.pendingAmount || 0) > 0 && inst.status !== 'PAGADA' && inst.status !== 'ADELANTADA') {
+      pendingIndices.push(idx);
+    }
+  });
+  if (pendingIndices.length === 0) {
+    return {
+      updatedInstallments: sorted,
+      newEndDate: sorted[sorted.length - 1]?.dueDate || params.nextPendingDueDateStr,
+      rescheduledCount: 0,
+    };
+  }
+
+  let anchorDate = new Date(params.nextPendingDueDateStr + 'T00:00:00');
+  if (excludeSundays && anchorDate.getDay() === 0) {
+    anchorDate.setDate(anchorDate.getDate() + 1);
+  }
+  const anchorIso = formatIsoDate(anchorDate);
+  const cursor = new Date(anchorIso + 'T00:00:00');
+
+  const updated = sorted.map((inst) => ({ ...inst }));
+  for (let k = 0; k < pendingIndices.length; k++) {
+    const idx = pendingIndices[k];
+    if (k === 0) {
+      updated[idx].dueDate = anchorIso;
+    } else if (params.frequency === 'FIXED_DATE') {
+      updated[idx].dueDate = anchorIso;
+    } else if (params.frequency === 'MONTHLY') {
+      const mIso = addMonthsClamped(anchorIso, k);
+      const md = new Date(mIso + 'T00:00:00');
+      if (excludeSundays && md.getDay() === 0) md.setDate(md.getDate() + 1);
+      updated[idx].dueDate = formatIsoDate(md);
+    } else if (params.frequency === 'WEEKLY') {
+      cursor.setDate(cursor.getDate() + 7);
+      if (excludeSundays && cursor.getDay() === 0) cursor.setDate(cursor.getDate() + 1);
+      updated[idx].dueDate = formatIsoDate(cursor);
+    } else if (params.frequency === 'BIWEEKLY') {
+      cursor.setDate(cursor.getDate() + 15);
+      if (excludeSundays && cursor.getDay() === 0) cursor.setDate(cursor.getDate() + 1);
+      updated[idx].dueDate = formatIsoDate(cursor);
+    } else {
+      cursor.setDate(cursor.getDate() + 1);
+      while (excludeSundays && cursor.getDay() === 0) {
+        cursor.setDate(cursor.getDate() + 1);
+      }
+      updated[idx].dueDate = formatIsoDate(cursor);
+    }
+  }
+
+  const newEndDate = updated[updated.length - 1]?.dueDate || anchorIso;
+  return {
+    updatedInstallments: updated,
+    newEndDate,
+    rescheduledCount: pendingIndices.length,
+  };
 }
 
 /**

@@ -13,6 +13,7 @@ import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.ledger.application.ImmutableLedgerService;
 import com.cartera.ledger.application.ImmutableLedgerService.AppendEventCommand;
+import com.cartera.loans.application.EditUnpaidLoanUseCase;
 import com.cartera.settlement.application.CashLedger;
 import com.cartera.settlement.application.SettlementUseCase;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -759,10 +760,41 @@ public class DesktopCloudSyncService {
                 if (!pullCtx.remoteSettlementIds().contains(ds.getId())) return true;
             }
         }
+        if (!getPendingPrunedLoanIds().isEmpty()) {
+            return true;
+        }
         if (hasSettingsDivergenceToPush(pullCtx.remoteSettingsNode())) {
             return true;
         }
         return false;
+    }
+
+    private Set<String> getPendingPrunedLoanIds() {
+        Set<String> ids = new LinkedHashSet<>();
+        if (settingRepository == null) return ids;
+        settingRepository.findById(EditUnpaidLoanUseCase.KEY_PENDING_PRUNED_LOANS).ifPresent(s -> {
+            String raw = s.getSettingValue();
+            if (raw != null && !raw.isBlank()) {
+                for (String token : raw.split(",")) {
+                    String t = token.trim();
+                    if (!t.isBlank()) ids.add(t);
+                }
+            }
+        });
+        return ids;
+    }
+
+    private void savePendingPrunedLoanIds(Set<String> ids) {
+        if (settingRepository == null) return;
+        if (ids == null || ids.isEmpty()) {
+            clearSettingKey(EditUnpaidLoanUseCase.KEY_PENDING_PRUNED_LOANS);
+        } else {
+            saveSetting(
+                    EditUnpaidLoanUseCase.KEY_PENDING_PRUNED_LOANS,
+                    String.join(",", ids),
+                    LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            );
+        }
     }
 
     private static String loanFingerprint(LoanEntity l) {
@@ -774,6 +806,8 @@ public class DesktopCloudSyncService {
                 l.getStartDate(),
                 l.getEndDate(),
                 l.getLoanNumber(),
+                l.getPrincipal(),
+                l.getInstallmentCount() != null ? l.getInstallmentCount() : 0,
                 l.getTotalAgreed()
         );
     }
@@ -786,8 +820,11 @@ public class DesktopCloudSyncService {
             String startDate,
             String endDate,
             String loanNumber,
+            BigDecimal principal,
+            int installmentCount,
             BigDecimal totalAgreed
     ) {
+        String pAmt = principal != null ? principal.setScale(2, RoundingMode.HALF_UP).toPlainString() : "0.00";
         String amt = totalAgreed != null ? totalAgreed.setScale(2, RoundingMode.HALF_UP).toPlainString() : "0.00";
         return String.join("|",
                 cloudStatus == null ? "" : cloudStatus,
@@ -797,6 +834,8 @@ public class DesktopCloudSyncService {
                 startDate == null ? "" : startDate,
                 endDate == null ? "" : endDate,
                 loanNumber == null ? "" : loanNumber.trim(),
+                pAmt,
+                String.valueOf(installmentCount),
                 amt
         );
     }
@@ -1108,6 +1147,20 @@ public class DesktopCloudSyncService {
             customerRepository.flush();
 
             // 4. Préstamos (primero originales sin previous_loan_id, luego renovaciones para respetar FK)
+            Set<String> pendingPrunedLoans = getPendingPrunedLoanIds();
+            Set<String> loansWithCompletedPayments = new HashSet<>();
+            for (PaymentEntity lp : paymentRepository.findAll()) {
+                if (lp.getLoanId() != null && ("APLICADO".equalsIgnoreCase(lp.getStatus()) || "REGISTRADO".equalsIgnoreCase(lp.getStatus()))) {
+                    loansWithCompletedPayments.add(lp.getLoanId());
+                }
+            }
+            for (JsonNode rp : remotePayments) {
+                if ("COMPLETED".equalsIgnoreCase(rp.path("status").asText("COMPLETED"))) {
+                    String plid = rp.path("loan_id").asText("");
+                    if (!plid.isBlank()) loansWithCompletedPayments.add(plid);
+                }
+            }
+
             List<JsonNode> sortedLoans = new ArrayList<>(remoteLoans);
             sortedLoans.sort(Comparator.comparingInt(l -> l.path("previous_loan_id").isNull() || l.path("previous_loan_id").asText("").isBlank() ? 0 : 1));
             Set<String> validLoanIds = new HashSet<>();
@@ -1127,6 +1180,11 @@ public class DesktopCloudSyncService {
                 String remoteEndDate = l.path("end_date").isNull() ? null : l.path("end_date").asText(null);
                 String remoteLoanNumber = l.path("loan_number").asText("").trim();
                 String remoteNotes = l.path("notes").asText("");
+                BigDecimal remotePrincipal = bd(l.path("principal"));
+                BigDecimal remoteRate = bd(l.path("interest_rate"));
+                BigDecimal remoteInterest = bd(l.path("interest_amount"));
+                BigDecimal remoteTotalAgreed = bd(l.path("total_agreed"));
+                int remoteInstCount = l.path("installment_count").asInt(30);
                 if (!remoteNotes.isBlank()) {
                     remoteLoanNotesById.put(lid, remoteNotes);
                 }
@@ -1138,7 +1196,9 @@ public class DesktopCloudSyncService {
                         remoteStartDate,
                         remoteEndDate,
                         remoteLoanNumber,
-                        bd(l.path("total_agreed"))
+                        remotePrincipal,
+                        remoteInstCount,
+                        remoteTotalAgreed
                 ));
 
                 Optional<LoanEntity> existingLoan = loanRepository.findById(lid);
@@ -1151,8 +1211,8 @@ public class DesktopCloudSyncService {
 
                 LoanEntity loan = existingLoan.orElse(new LoanEntity(
                         lid, cid, rid, colId, prevId, opType,
-                        bd(l.path("principal")), bd(l.path("interest_rate")), bd(l.path("interest_amount")),
-                        bd(l.path("total_agreed")), l.path("installment_count").asInt(30),
+                        remotePrincipal, remoteRate, remoteInterest,
+                        remoteTotalAgreed, remoteInstCount,
                         remoteFreq,
                         remoteStartDate,
                         remoteEndDate,
@@ -1166,6 +1226,21 @@ public class DesktopCloudSyncService {
                 }
                 if (!remoteLoanNumber.isBlank()) {
                     loan.setLoanNumber(remoteLoanNumber);
+                }
+                if (!pendingPrunedLoans.contains(lid)) {
+                    if (remoteEndDate != null && !remoteEndDate.isBlank()) {
+                        loan.setEndDate(remoteEndDate);
+                    }
+                    // Propagar ediciones seguras de créditos activos sin abonos (Spec 025)
+                    if (!isTerminalLoanStatus(loan.getStatus()) && !loansWithCompletedPayments.contains(lid)) {
+                        loan.setPrincipal(remotePrincipal);
+                        loan.setInterestRate(remoteRate);
+                        loan.setInterestAmount(remoteInterest);
+                        loan.setTotalAgreed(remoteTotalAgreed);
+                        loan.setInstallmentCount(remoteInstCount);
+                        loan.setFrequency(remoteFreq);
+                        loan.setStartDate(remoteStartDate);
+                    }
                 }
                 // Fusión segura: no degradar localmente un crédito ya cerrado/anulado/renovado a ACTIVO por un remote viejo
                 if (renewedPreviousLoanIds.contains(lid)) {
@@ -1193,11 +1268,13 @@ public class DesktopCloudSyncService {
             }
 
             Set<String> validInstIds = new HashSet<>();
+            Map<String, Set<String>> remoteInstIdsByLoan = new HashMap<>();
             for (JsonNode i : remoteInstallments) {
                 String iid = i.path("id").asText();
                 String lid = i.path("loan_id").asText();
                 if (iid.isBlank() || !validLoanIds.contains(lid)) continue;
                 validInstIds.add(iid);
+                remoteInstIdsByLoan.computeIfAbsent(lid, k -> new HashSet<>()).add(iid);
 
                 BigDecimal remoteAmt = bd(i.path("amount"));
                 BigDecimal remotePaid = bd(i.path("paid_amount"));
@@ -1209,6 +1286,11 @@ public class DesktopCloudSyncService {
                         remotePaid,
                         mapInstallmentStatusToCloud(remoteInstStatus)
                 ));
+
+                if (pendingPrunedLoans.contains(lid)) {
+                    // Proteger plan editado localmente hasta completar push + poda en el servidor
+                    continue;
+                }
 
                 Optional<InstallmentEntity> existingInst = installmentRepository.findById(iid);
                 InstallmentEntity inst = existingInst.orElse(new InstallmentEntity(
@@ -1223,6 +1305,7 @@ public class DesktopCloudSyncService {
                     inst.setPaidAmount(remoteAmt);
                     inst.setStatus("PAGADA");
                 } else if (resetLocalOperationalData || existingInst.isEmpty()) {
+                    inst.setDueDate(remoteDueDate);
                     inst.setAmount(remoteAmt);
                     inst.setPaidAmount(remotePaid);
                     inst.setStatus(remoteInstStatus);
@@ -1230,6 +1313,8 @@ public class DesktopCloudSyncService {
                     // Si el préstamo local fue ANULADO, preservar el estado local ANULADA
                     boolean localCancelled = "ANULADA".equalsIgnoreCase(inst.getStatus());
                     if (!localCancelled) {
+                        // Propagar siempre fechas reprogramadas (Spec 025)
+                        inst.setDueDate(remoteDueDate);
                         BigDecimal localPaid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
                         if (newlyReversedLoanIds.contains(lid) || remotePaid.compareTo(localPaid) >= 0) {
                             inst.setAmount(remoteAmt);
@@ -1239,6 +1324,25 @@ public class DesktopCloudSyncService {
                     }
                 }
                 installmentRepository.save(inst);
+            }
+
+            // Podar cuotas locales sobrantes de créditos activos sin abonos cuyo plan fue reducido en otro dispositivo (Spec 025)
+            for (String lid : validLoanIds) {
+                if (pendingPrunedLoans.contains(lid) || renewedPreviousLoanIds.contains(lid) || loansWithCompletedPayments.contains(lid)) {
+                    continue;
+                }
+                Set<String> remoteIdsForLoan = remoteInstIdsByLoan.get(lid);
+                if (remoteIdsForLoan == null || remoteIdsForLoan.isEmpty()) continue;
+                Optional<LoanEntity> loanOpt = loanRepository.findById(lid);
+                if (loanOpt.isEmpty() || isTerminalLoanStatus(loanOpt.get().getStatus())) continue;
+                int expectedCount = loanOpt.get().getInstallmentCount() != null ? loanOpt.get().getInstallmentCount() : 0;
+                List<InstallmentEntity> localInsts = installmentRepository.findByLoanIdOrderByInstallmentNumberAsc(lid);
+                for (InstallmentEntity localInst : localInsts) {
+                    boolean unpaid = localInst.getPaidAmount() == null || localInst.getPaidAmount().compareTo(BigDecimal.ZERO) <= 0;
+                    if (unpaid && (!remoteIdsForLoan.contains(localInst.getId()) || (expectedCount > 0 && localInst.getInstallmentNumber() > expectedCount))) {
+                        installmentRepository.delete(localInst);
+                    }
+                }
             }
             installmentRepository.flush();
 
@@ -1354,13 +1458,31 @@ public class DesktopCloudSyncService {
 
             for (JsonNode cm : orderedRemoteCash) {
                 String cmId = cm.path("id").asText();
-                if (cmId.isBlank() || cashMovementRepository.findById(cmId).isPresent()) continue;
+                if (cmId.isBlank()) continue;
                 String rid = nullIfInvalid(cm.path("route_id").asText(null), validRouteIds);
                 String colId = nullIfInvalid(cm.path("collector_id").asText(null), validUserIds);
                 String refId = cm.path("reference_id").isNull() ? null : cm.path("reference_id").asText(null);
                 String rawCat = cm.path("category").asText("ADJUSTMENT");
                 String mappedCat = mapCashCategoryToDesktop(rawCat, refId, validPaymentIds);
                 BigDecimal amt = bd(cm.path("amount"));
+
+                Optional<CashMovementEntity> existingCmOpt = cashMovementRepository.findById(cmId);
+                if (existingCmOpt.isPresent()) {
+                    // Spec 025: Si el desembolso de un crédito sin abonos cambió al editarse su capital en otro dispositivo, propagar monto exacto
+                    CashMovementEntity existingCm = existingCmOpt.get();
+                    if ("DESEMBOLSO".equalsIgnoreCase(mappedCat)
+                            && (refId == null || !pendingPrunedLoans.contains(refId))
+                            && !loansWithCompletedPayments.contains(refId)) {
+                        String remoteDesc = cm.path("description").asText(existingCm.getDescription());
+                        if (existingCm.getAmount() == null || existingCm.getAmount().compareTo(amt) != 0
+                                || !Objects.equals(existingCm.getDescription(), remoteDesc)) {
+                            existingCm.setAmount(amt);
+                            existingCm.setDescription(remoteDesc);
+                            cashMovementRepository.save(existingCm);
+                        }
+                    }
+                    continue;
+                }
 
                 if (refId != null && !refId.isBlank() && amt.signum() > 0) {
                     String cleanRef = refId.trim();
@@ -1861,6 +1983,24 @@ public class DesktopCloudSyncService {
         }
         if (!instRows.isEmpty()) {
             registryClient.upsertRowsBatch(url, key, "installments", instRows, false);
+        }
+
+        // 5b. Podar en Supabase cuotas sobrantes de créditos sin abonos editados en Desktop (Spec 025)
+        Set<String> pendingPruned = getPendingPrunedLoanIds();
+        if (!pendingPruned.isEmpty()) {
+            Set<String> remainingPruned = new LinkedHashSet<>();
+            for (String prunedLoanId : pendingPruned) {
+                List<String> keepIds = installmentRepository.findByLoanIdOrderByInstallmentNumberAsc(prunedLoanId)
+                        .stream()
+                        .map(InstallmentEntity::getId)
+                        .toList();
+                if (keepIds.isEmpty()) continue;
+                boolean prunedOk = registryClient.replaceUnpaidLoanInstallments(url, key, prunedLoanId, keepIds);
+                if (!prunedOk) {
+                    remainingPruned.add(prunedLoanId);
+                }
+            }
+            savePendingPrunedLoanIds(remainingPruned);
         }
 
         // 6. Renovaciones hechas en el escritorio + Hechos inmutables RENEWAL_EXECUTED

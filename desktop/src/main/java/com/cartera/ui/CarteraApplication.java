@@ -255,6 +255,20 @@ public final class CarteraApplication extends Application {
         loansView.setAttachmentService(attachmentService);
         loansView.setCreateCustomerWithLoanUseCase(createCustomerWithLoanUseCase);
         loansView.setOnOpenCustomer360(this::openCustomer360);
+        loansView.setEditUseCases(
+                context.getBean(com.cartera.loans.application.EditUnpaidLoanUseCase.class),
+                context.getBean(com.cartera.loans.application.RescheduleLoanDueDatesUseCase.class),
+                paymentRepository
+        );
+        loansView.setRouteBaseLookup(rid -> {
+            try {
+                String scope = (rid == null || rid.isBlank()) ? "ALL" : rid;
+                var opDate = collectionsService.resolveActiveOperatingDate(scope);
+                return collectionsService.getDailyMetricsForRoute(opDate, scope).cashBalance();
+            } catch (Exception ignored) {
+                return null;
+            }
+        });
 
         customersView = new CustomersView(
                 customerRepository,

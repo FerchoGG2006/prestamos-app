@@ -70,18 +70,32 @@ public class RenewLoanUseCase {
             LocalDate startDate,
             BigDecimal paperworkFee,
             String authorUserId,
-            RenewalPreview expectedPreview
+            RenewalPreview expectedPreview,
+            LocalDate firstDueDate
     ) {
         public RenewLoanCommand(String previousLoanId, BigDecimal newPrincipal, BigDecimal interestRate,
                                 BigDecimal totalAgreed, int installmentCount, String frequency,
                                 LocalDate startDate, BigDecimal paperworkFee, String authorUserId) {
             this(previousLoanId, newPrincipal, interestRate, totalAgreed, installmentCount,
-                    frequency, startDate, paperworkFee, authorUserId, null);
+                    frequency, startDate, paperworkFee, authorUserId, null, null);
+        }
+
+        public RenewLoanCommand(String previousLoanId, BigDecimal newPrincipal, BigDecimal interestRate,
+                                BigDecimal totalAgreed, int installmentCount, String frequency,
+                                LocalDate startDate, BigDecimal paperworkFee, String authorUserId,
+                                RenewalPreview expectedPreview) {
+            this(previousLoanId, newPrincipal, interestRate, totalAgreed, installmentCount,
+                    frequency, startDate, paperworkFee, authorUserId, expectedPreview, null);
         }
 
         public RenewLoanCommand withPreview(RenewalPreview preview) {
             return new RenewLoanCommand(previousLoanId, newPrincipal, interestRate, totalAgreed,
-                    installmentCount, frequency, startDate, paperworkFee, authorUserId, preview);
+                    installmentCount, frequency, startDate, paperworkFee, authorUserId, preview, firstDueDate);
+        }
+
+        public RenewLoanCommand withFirstDueDate(LocalDate agreedFirstDueDate) {
+            return new RenewLoanCommand(previousLoanId, newPrincipal, interestRate, totalAgreed,
+                    installmentCount, frequency, startDate, paperworkFee, authorUserId, expectedPreview, agreedFirstDueDate);
         }
     }
 
@@ -227,8 +241,13 @@ public class RenewLoanUseCase {
             }
         }
 
-        // 2. Crear nuevo crédito
-        var plan = createLoanUseCase.simulatePlan(cmd.totalAgreed(), cmd.installmentCount(), cmd.frequency(), cmd.startDate());
+        // 2. Crear nuevo crédito (respetando fecha acordada de primera cuota si se especificó)
+        LocalDate agreedFirstDue = null;
+        if (cmd.firstDueDate() != null && !CreateLoanUseCase.isFixedDateFrequency(cmd.frequency())) {
+            boolean isCollector = UserSessionContext.getSession().map(s -> s.isCollector()).orElse(false);
+            agreedFirstDue = createLoanUseCase.validateAgreedFirstDueDate(cmd.firstDueDate(), cmd.startDate(), isCollector);
+        }
+        var plan = createLoanUseCase.simulatePlan(cmd.totalAgreed(), cmd.installmentCount(), cmd.frequency(), cmd.startDate(), agreedFirstDue);
         LocalDate endDate = plan.get(plan.size() - 1).dueDate();
 
         LoanEntity newLoan = new LoanEntity(

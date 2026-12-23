@@ -40,12 +40,14 @@ import java.io.File;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.text.NumberFormat;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -69,6 +71,12 @@ public class CreateLoanDialog extends Stage {
     private AttachmentService attachmentService;
     private InstallmentRepository installmentRepository;
     private CreateCustomerWithLoanUseCase createCustomerWithLoanUseCase;
+    private Function<String, BigDecimal> routeBaseLookup;
+
+    public void setRouteBaseLookup(Function<String, BigDecimal> routeBaseLookup) {
+        this.routeBaseLookup = routeBaseLookup;
+        recalculateAndSimulate();
+    }
 
     public void setAttachmentService(AttachmentService attachmentService) {
         this.attachmentService = attachmentService;
@@ -113,9 +121,17 @@ public class CreateLoanDialog extends Stage {
     private final ComboBox<RouteEntity> cmbNewCustomerRoute = new ComboBox<>();
     private final Button btnSaveAndNext = new Button("Guardar y siguiente cartulina");
 
-    // Alerta de Créditos Cruzados Multi-Ruta
+    // Alerta de Créditos Cruzados Multi-Ruta y Duplicados en Nuevo Cliente
     private final VBox crossRouteAlertBox = new VBox(4);
     private final Label lblCrossRouteAlert = new Label();
+    private final VBox duplicateAlertBox = new VBox(5);
+    private final Label lblNegativeBaseHint = new Label();
+
+    // Fecha acordada de primera cuota para créditos NUEVO (Admin y Cobrador — Spec 025)
+    private final DatePicker dpFirstDueDate = new DatePicker();
+    private final VBox boxFirstDueDate = new VBox(5);
+    private final HBox rowFirstDueWeekdays = new HBox(5);
+    private boolean updatingFirstDueProgrammatically = false;
 
     // Componentes del Formulario
     private final ComboBox<CustomerEntity> cmbCustomer = new ComboBox<>();
@@ -302,7 +318,13 @@ public class CreateLoanDialog extends Stage {
         HBox.setHgrow(txtNewNeighborhood, Priority.ALWAYS);
         Label lblNewTitle = new Label("Datos del Nuevo Cliente *");
         lblNewTitle.setStyle("-fx-text-fill: #0f766e; -fx-font-size: 11px; -fx-font-weight: bold;");
-        boxNewCustomer.getChildren().setAll(lblNewTitle, txtNewFullName, rowDocPhone, rowAddrNeigh, txtNewBusiness, cmbNewCustomerRoute);
+        duplicateAlertBox.setStyle("-fx-background-color: #fffbeb; -fx-padding: 7 9; -fx-background-radius: 6; -fx-border-color: #fcd34d; -fx-border-radius: 6;");
+        duplicateAlertBox.setVisible(false);
+        duplicateAlertBox.setManaged(false);
+        txtNewFullName.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
+        txtNewDoc.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
+        txtNewPhone.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
+        boxNewCustomer.getChildren().setAll(lblNewTitle, txtNewFullName, rowDocPhone, duplicateAlertBox, rowAddrNeigh, txtNewBusiness, cmbNewCustomerRoute);
         boxNewCustomer.setVisible(false);
         boxNewCustomer.setManaged(false);
 
@@ -358,8 +380,10 @@ public class CreateLoanDialog extends Stage {
                 }
             }
             paidInstallmentNumbers.clear();
+            syncDefaultFirstDueDate();
             updateDateBoxesVisibility();
             rebuildPaydayButtons();
+            rebuildFirstDueWeekdayButtons();
             recalculateAndSimulate();
         });
 
@@ -369,7 +393,24 @@ public class CreateLoanDialog extends Stage {
         lblStartDate.setStyle("-fx-text-fill: #334155; -fx-font-size: 11px; -fx-font-weight: bold;");
         boxDate.getChildren().setAll(lblStartDate, dpStartDate);
 
-        leftForm.getChildren().addAll(chkMigration, boxCustomerModeToggle, boxExistingCustomer, boxNewCustomer, boxPrincipal, boxInterest, boxFreq, boxCount, boxDate);
+        // Fecha acordada de primera cuota (Admin y Cobrador en créditos nuevos — Spec 025)
+        Label lblFirstDue = new Label("Primera cuota acordada");
+        lblFirstDue.setStyle("-fx-text-fill: #0f766e; -fx-font-size: 11px; -fx-font-weight: bold;");
+        dpFirstDueDate.setMaxWidth(Double.MAX_VALUE);
+        dpFirstDueDate.getStyleClass().add("search-field");
+        syncDefaultFirstDueDate();
+        dpFirstDueDate.valueProperty().addListener((o, ov, nv) -> {
+            if (!updatingFirstDueProgrammatically) {
+                rebuildFirstDueWeekdayButtons();
+                recalculateAndSimulate();
+            }
+        });
+        rowFirstDueWeekdays.setAlignment(Pos.CENTER_LEFT);
+        boxFirstDueDate.setStyle("-fx-background-color: #f0fdfa; -fx-padding: 7 9; -fx-background-radius: 8; -fx-border-color: #99f6e4; -fx-border-radius: 8;");
+        boxFirstDueDate.getChildren().setAll(lblFirstDue, dpFirstDueDate, rowFirstDueWeekdays);
+        rebuildFirstDueWeekdayButtons();
+
+        leftForm.getChildren().addAll(chkMigration, boxCustomerModeToggle, boxExistingCustomer, boxNewCustomer, boxPrincipal, boxInterest, boxFreq, boxCount, boxDate, boxFirstDueDate);
 
         // Eventos de recálculo dinámico en tiempo real
         txtPrincipal.textProperty().addListener((obs, old, val) -> recalculateAndSimulate());
@@ -378,7 +419,11 @@ public class CreateLoanDialog extends Stage {
             paidInstallmentNumbers.clear();
             recalculateAndSimulate();
         });
-        dpStartDate.valueProperty().addListener((obs, old, val) -> recalculateAndSimulate());
+        dpStartDate.valueProperty().addListener((obs, old, val) -> {
+            syncDefaultFirstDueDate();
+            rebuildFirstDueWeekdayButtons();
+            recalculateAndSimulate();
+        });
 
         // Columna Derecha: Tarjeta de Resumen y Plan / Cartulina Digital
         VBox rightPreview = new VBox(12);
@@ -412,7 +457,11 @@ public class CreateLoanDialog extends Stage {
         lblSummaryNet.setStyle("-fx-text-fill: #059669; -fx-font-size: 16px; -fx-font-weight: bold;");
 
         sumMetrics.getChildren().addAll(mTotal, mCuota, mCart, mNet);
-        summaryCard.getChildren().addAll(sumTitle, sumMetrics);
+        lblNegativeBaseHint.setWrapText(true);
+        lblNegativeBaseHint.setStyle("-fx-background-color: #fef2f2; -fx-text-fill: #b91c1c; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 6 10; -fx-background-radius: 6; -fx-border-color: #fca5a5; -fx-border-radius: 6;");
+        lblNegativeBaseHint.setVisible(false);
+        lblNegativeBaseHint.setManaged(false);
+        summaryCard.getChildren().addAll(sumTitle, sumMetrics, lblNegativeBaseHint);
 
         // Vista 1: Tabla de Cuotas tradicional
         setupPlanTable();
@@ -563,11 +612,155 @@ public class CreateLoanDialog extends Stage {
         boolean isMig = chkMigration.isSelected();
         boolean isFixed = CreateLoanUseCase.isFixedDateFrequency(cmbFrequency.getValue());
         boolean showPaydayBlock = isMig && !isFixed;
+        boolean showAgreedFirstDue = !isMig && !isFixed;
         boxMigrationPayday.setVisible(showPaydayBlock);
         boxMigrationPayday.setManaged(showPaydayBlock);
         boxDate.setVisible(!showPaydayBlock);
         boxDate.setManaged(!showPaydayBlock);
-        lblStartDate.setText(isFixed ? "Fecha Fija de Pago Único *" : "Fecha Inicio Original / Cartulina *");
+        boxFirstDueDate.setVisible(showAgreedFirstDue);
+        boxFirstDueDate.setManaged(showAgreedFirstDue);
+        lblStartDate.setText(isFixed ? "Fecha Fija de Pago Único *" : "Fecha Desembolso / Inicio *");
+    }
+
+    private void syncDefaultFirstDueDate() {
+        LocalDate start = dpStartDate.getValue() != null ? dpStartDate.getValue() : LocalDate.now();
+        String freq = cmbFrequency.getValue() != null ? cmbFrequency.getValue() : "DIARIO";
+        if (CreateLoanUseCase.isFixedDateFrequency(freq)) return;
+        boolean excludeSundays = createLoanUseCase.isExcludeSundaysEnabled();
+        updatingFirstDueProgrammatically = true;
+        try {
+            dpFirstDueDate.setValue(CreateLoanUseCase.stepDate(start, freq, 1, excludeSundays));
+        } finally {
+            updatingFirstDueProgrammatically = false;
+        }
+    }
+
+    private void rebuildFirstDueWeekdayButtons() {
+        rowFirstDueWeekdays.getChildren().clear();
+        String freq = cmbFrequency.getValue() != null ? cmbFrequency.getValue().trim().toUpperCase() : "DIARIO";
+        if (!"SEMANAL".equals(freq)) {
+            rowFirstDueWeekdays.setVisible(false);
+            rowFirstDueWeekdays.setManaged(false);
+            return;
+        }
+        rowFirstDueWeekdays.setVisible(true);
+        rowFirstDueWeekdays.setManaged(true);
+        LocalDate baseDate = dpStartDate.getValue() != null ? dpStartDate.getValue() : LocalDate.now();
+        LocalDate selected = dpFirstDueDate.getValue() != null ? dpFirstDueDate.getValue() : baseDate.plusWeeks(1);
+        DayOfWeek[] dows = {DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY, DayOfWeek.SATURDAY};
+        String[] labels = {"Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"};
+        for (int i = 0; i < dows.length; i++) {
+            DayOfWeek dow = dows[i];
+            boolean active = selected.getDayOfWeek() == dow;
+            Button btn = new Button(labels[i]);
+            btn.setStyle(active
+                    ? "-fx-background-color: #0f766e; -fx-text-fill: white; -fx-font-weight: 900; -fx-font-size: 10.5px; -fx-padding: 3 7; -fx-background-radius: 6; -fx-cursor: hand;"
+                    : "-fx-background-color: #ffffff; -fx-text-fill: #334155; -fx-font-weight: bold; -fx-font-size: 10.5px; -fx-padding: 3 7; -fx-background-radius: 6; -fx-border-color: #cbd5e1; -fx-border-radius: 6; -fx-cursor: hand;");
+            btn.setOnAction(e -> dpFirstDueDate.setValue(CreateLoanUseCase.nextAgreedWeekday(baseDate, dow)));
+            rowFirstDueWeekdays.getChildren().add(btn);
+        }
+    }
+
+    private void checkPotentialDuplicateCustomers() {
+        duplicateAlertBox.getChildren().clear();
+        if (!rbNewCustomer.isSelected() || customerRepository == null) {
+            duplicateAlertBox.setVisible(false);
+            duplicateAlertBox.setManaged(false);
+            return;
+        }
+        String normName = normalizePersonText(txtNewFullName.getText());
+        String normDoc = digitsOnly(txtNewDoc.getText());
+        String normPhone = last10Digits(txtNewPhone.getText());
+        if (normName.length() < 4 && normDoc.length() < 5 && normPhone.length() < 7) {
+            duplicateAlertBox.setVisible(false);
+            duplicateAlertBox.setManaged(false);
+            return;
+        }
+
+        List<CustomerEntity> matches = new ArrayList<>();
+        Map<String, String> reasonMap = new HashMap<>();
+        for (CustomerEntity c : customerRepository.findAll()) {
+            List<String> reasons = new ArrayList<>();
+            if (normDoc.length() >= 5 && normDoc.equals(digitsOnly(c.getDocumentNumber()))) {
+                reasons.add("Misma cédula");
+            }
+            if (normPhone.length() >= 7 && (normPhone.equals(last10Digits(c.getPhone())) || normPhone.equals(last10Digits(c.getAltPhone())))) {
+                reasons.add("Mismo teléfono");
+            }
+            if (normName.length() >= 4 && isSimilarName(normName, normalizePersonText(c.getFullName()))) {
+                reasons.add("Nombre similar");
+            }
+            if (!reasons.isEmpty()) {
+                matches.add(c);
+                reasonMap.put(c.getId(), String.join(" • ", reasons));
+            }
+        }
+        if (matches.isEmpty()) {
+            duplicateAlertBox.setVisible(false);
+            duplicateAlertBox.setManaged(false);
+            return;
+        }
+
+        Label title = new Label("Posible cliente ya registrado (" + matches.size() + "):");
+        title.setStyle("-fx-text-fill: #92400e; -fx-font-size: 11px; -fx-font-weight: bold;");
+        duplicateAlertBox.getChildren().add(title);
+        for (CustomerEntity match : matches.stream().limit(3).toList()) {
+            boolean archived = "INACTIVO".equalsIgnoreCase(match.getStatus());
+            HBox row = new HBox(8);
+            row.setAlignment(Pos.CENTER_LEFT);
+            Label info = new Label(match.getFullName() + (archived ? " (Archivado)" : "") + " — " + reasonMap.get(match.getId()));
+            info.setWrapText(true);
+            info.setStyle("-fx-text-fill: #78350f; -fx-font-size: 10.5px; -fx-font-weight: bold;");
+            HBox.setHgrow(info, Priority.ALWAYS);
+            row.getChildren().add(info);
+            if (!archived) {
+                Button btnUse = new Button("Usar este");
+                btnUse.setStyle("-fx-background-color: #0f766e; -fx-text-fill: white; -fx-font-size: 10px; -fx-font-weight: bold; -fx-padding: 3 8; -fx-background-radius: 5; -fx-cursor: hand;");
+                btnUse.setOnAction(e -> {
+                    preselectCustomer(match.getId());
+                    rbExistingCustomer.setSelected(true);
+                });
+                row.getChildren().add(btnUse);
+            }
+            duplicateAlertBox.getChildren().add(row);
+        }
+        duplicateAlertBox.setVisible(true);
+        duplicateAlertBox.setManaged(true);
+    }
+
+    private static String normalizePersonText(String raw) {
+        if (raw == null) return "";
+        String stripped = Normalizer.normalize(raw, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        return stripped.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9\\s]", " ")
+                .replaceAll("(.)\\1+", "$1")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static String digitsOnly(String raw) {
+        return raw == null ? "" : raw.replaceAll("\\D", "");
+    }
+
+    private static String last10Digits(String raw) {
+        String d = digitsOnly(raw);
+        return d.length() > 10 ? d.substring(d.length() - 10) : d;
+    }
+
+    private static boolean isSimilarName(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.equals(b)) return true;
+        if (a.length() >= 6 && (b.contains(a) || a.contains(b))) return true;
+        String[] ta = a.split(" ");
+        String[] tb = b.split(" ");
+        int overlap = 0;
+        for (String x : ta) {
+            if (x.length() < 3) continue;
+            for (String y : tb) {
+                if (x.equals(y)) { overlap++; break; }
+            }
+        }
+        return overlap >= 2;
     }
 
     private void rebuildPaydayButtons() {
@@ -901,10 +1094,11 @@ public class CreateLoanDialog extends Stage {
             boolean isMig = chkMigration.isSelected();
             boolean isFixed = CreateLoanUseCase.isFixedDateFrequency(frequency);
             LocalDate payday = dpMigrationPayday.getValue() != null ? dpMigrationPayday.getValue() : LocalDate.now();
+            LocalDate agreedFirstDue = (!isMig && !isFixed) ? dpFirstDueDate.getValue() : null;
 
             List<InstallmentPlanItem> plan = (isMig && !isFixed)
                     ? createLoanUseCase.simulateAnchoredMigrationPlan(totalAgreed, count, frequency, payday, paidInstallmentNumbers)
-                    : createLoanUseCase.simulatePlan(totalAgreed, count, frequency, start);
+                    : createLoanUseCase.simulatePlan(totalAgreed, count, frequency, start, agreedFirstDue);
             planTable.setItems(FXCollections.observableArrayList(plan));
 
             lblSummaryTotal.setText(CURRENCY.format(totalAgreed));
@@ -955,6 +1149,16 @@ public class CreateLoanDialog extends Stage {
                 }
                 BigDecimal netCash = principal.subtract(cartulina);
                 lblSummaryNet.setText(CURRENCY.format(netCash));
+                BigDecimal currentBase = lookupCurrentRouteBase();
+                if (currentBase != null && currentBase.subtract(netCash).signum() < 0) {
+                    lblNegativeBaseHint.setText("Atención: Base actual " + CURRENCY.format(currentBase)
+                            + " quedará negativa en " + CURRENCY.format(currentBase.subtract(netCash)) + " tras este desembolso.");
+                    lblNegativeBaseHint.setVisible(true);
+                    lblNegativeBaseHint.setManaged(true);
+                } else {
+                    lblNegativeBaseHint.setVisible(false);
+                    lblNegativeBaseHint.setManaged(false);
+                }
             }
 
             btnDisburse.setDisable(false);
@@ -1118,6 +1322,42 @@ public class CreateLoanDialog extends Stage {
             BigDecimal rateDecimal = interestPercent.divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
             BigDecimal totalAgreed = new Money(principal.add(principal.multiply(rateDecimal))).amount();
             BigDecimal cartulina = isMigration ? BigDecimal.ZERO : computeConfiguredPaperwork(principal);
+            boolean isFixedFreq = CreateLoanUseCase.isFixedDateFrequency(frequency);
+            LocalDate effectiveFirstDue = null;
+            if (!isMigration && !isFixedFreq) {
+                effectiveFirstDue = createLoanUseCase.validateAgreedFirstDueDate(dpFirstDueDate.getValue(), start, isCollector);
+            }
+
+            if (!isMigration) {
+                BigDecimal netCashPreview = principal.subtract(cartulina).max(BigDecimal.ZERO);
+                BigDecimal instPreview = count > 0 ? totalAgreed.divide(BigDecimal.valueOf(count), 0, RoundingMode.DOWN) : totalAgreed;
+                String titularPreview = creatingNewCustomer ? txtNewFullName.getText().trim() : customer.getFullName();
+                String firstDueTxt = isFixedFreq
+                        ? start.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                        : (effectiveFirstDue != null ? effectiveFirstDue.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) : start.plusDays(1).format(DateTimeFormatter.ofPattern("dd/MM/yyyy")));
+                BigDecimal currentBase = lookupCurrentRouteBase();
+                String baseWarn = "";
+                if (currentBase != null && currentBase.subtract(netCashPreview).signum() < 0) {
+                    baseWarn = "\n\n⚠ ATENCIÓN — BASE NEGATIVA:\n"
+                            + "Base actual en caja: " + CURRENCY.format(currentBase)
+                            + "\nQuedará en: " + CURRENCY.format(currentBase.subtract(netCashPreview));
+                }
+                Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+                confirm.initOwner(this);
+                confirm.setTitle("Confirmar Desembolso");
+                confirm.setHeaderText("MODALIDAD: " + (frequency != null ? frequency.toUpperCase() : "DIARIO") + " — " + titularPreview);
+                confirm.setContentText(
+                        "Capital: " + CURRENCY.format(principal)
+                                + "\nTotal pactado: " + CURRENCY.format(totalAgreed)
+                                + "\nPlan: " + count + " cuota(s) de " + CURRENCY.format(instPreview)
+                                + "\nPrimera cuota acordada: " + firstDueTxt
+                                + "\nEfectivo neto a entregar: " + CURRENCY.format(netCashPreview)
+                                + baseWarn
+                );
+                if (confirm.showAndWait().filter(ButtonType.OK::equals).isEmpty()) {
+                    return;
+                }
+            }
 
             btnDisburse.setDisable(true);
             btnSaveAndNext.setDisable(true);
@@ -1172,9 +1412,9 @@ public class CreateLoanDialog extends Stage {
                 resolvedCollectorId = authorId;
             }
 
-            LocalDate migrationNextDueDate = (isMigration && !CreateLoanUseCase.isFixedDateFrequency(frequency))
-                    ? (dpMigrationPayday.getValue() != null ? dpMigrationPayday.getValue() : LocalDate.now())
-                    : null;
+            LocalDate effectiveNextDueDate = isMigration
+                    ? (!isFixedFreq ? (dpMigrationPayday.getValue() != null ? dpMigrationPayday.getValue() : LocalDate.now()) : null)
+                    : effectiveFirstDue;
             String migrationNotes = isMigration ? "Migración cartulina física. Cuotas pagadas: " + paidInstallmentNumbers.size() : null;
 
             LoanEntity loan;
@@ -1209,7 +1449,7 @@ public class CreateLoanDialog extends Stage {
                         new HashSet<>(paidInstallmentNumbers),
                         cardPhotoPath,
                         migrationNotes,
-                        migrationNextDueDate
+                        effectiveNextDueDate
                 );
                 loan = result.loan();
                 targetCustomerId = result.customer().getId();
@@ -1231,7 +1471,7 @@ public class CreateLoanDialog extends Stage {
                         new HashSet<>(paidInstallmentNumbers),
                         cardPhotoPath,
                         migrationNotes,
-                        migrationNextDueDate
+                        effectiveNextDueDate
                 );
                 loan = createLoanUseCase.execute(cmd);
                 targetCustomerId = customer.getId();
@@ -1339,7 +1579,7 @@ public class CreateLoanDialog extends Stage {
                             cartulina,
                             netDelivered,
                             BigDecimal.ZERO,
-                            isFixed ? "" : start.plusDays(1).toString(),
+                            isFixed ? "" : (effectiveFirstDue != null ? effectiveFirstDue.toString() : start.plusDays(1).toString()),
                             isFixed ? start.toString() : "",
                             UserSessionContext.getSession().map(UserSession::fullName).orElse("Oficina"),
                             footerMsg,
@@ -1353,6 +1593,24 @@ public class CreateLoanDialog extends Stage {
             btnDisburse.setDisable(false);
             btnSaveAndNext.setDisable(false);
             showError(ex.getMessage());
+        }
+    }
+
+    private BigDecimal lookupCurrentRouteBase() {
+        if (routeBaseLookup == null) return null;
+        try {
+            String rid = null;
+            if (rbNewCustomer.isSelected() && cmbNewCustomerRoute.getValue() != null) {
+                rid = cmbNewCustomerRoute.getValue().getId();
+            } else if (cmbCustomer.getValue() != null) {
+                rid = cmbCustomer.getValue().getRouteId();
+            }
+            if (rid == null || rid.isBlank()) {
+                rid = UserSessionContext.getSelectedRouteId();
+            }
+            return routeBaseLookup.apply(rid);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

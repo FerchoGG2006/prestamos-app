@@ -139,6 +139,20 @@ public class CreateLoanUseCase {
 
     /** Simula el cronograma de cuotas sin persistir nada en base de datos. */
     public List<InstallmentPlanItem> simulatePlan(BigDecimal totalAgreed, int installmentCount, String frequency, LocalDate startDate) {
+        return simulatePlan(totalAgreed, installmentCount, frequency, startDate, null);
+    }
+
+    /**
+     * Simula el cronograma de cuotas permitiendo anclar la cuota #1 a una fecha acordada explícita
+     * (p. ej. desembolso miércoles 16 con pagos acordados todos los sábados iniciando sábado 19).
+     */
+    public List<InstallmentPlanItem> simulatePlan(
+            BigDecimal totalAgreed,
+            int installmentCount,
+            String frequency,
+            LocalDate startDate,
+            LocalDate firstDueDate
+    ) {
         Objects.requireNonNull(totalAgreed, "totalAgreed no puede ser nulo");
         Objects.requireNonNull(startDate, "startDate no puede ser nulo");
         if (installmentCount <= 0) {
@@ -146,8 +160,9 @@ public class CreateLoanUseCase {
         }
 
         if ("FECHA_FIJA".equalsIgnoreCase(frequency) || "FECHA FIJA".equalsIgnoreCase(frequency) || "FIXED_DATE".equalsIgnoreCase(frequency)) {
+            LocalDate target = firstDueDate != null ? firstDueDate : startDate;
             List<InstallmentPlanItem> singleItem = new ArrayList<>();
-            singleItem.add(new InstallmentPlanItem(1, startDate, new Money(totalAgreed).amount()));
+            singleItem.add(new InstallmentPlanItem(1, target, new Money(totalAgreed).amount()));
             return singleItem;
         }
 
@@ -158,9 +173,26 @@ public class CreateLoanUseCase {
         BigDecimal sumCalculated = BigDecimal.ZERO;
         List<InstallmentPlanItem> items = new ArrayList<>();
 
-        LocalDate currentDate = startDate;
+        LocalDate anchorFirst;
+        if (firstDueDate != null) {
+            anchorFirst = (excludeSundays && firstDueDate.getDayOfWeek() == DayOfWeek.SUNDAY)
+                    ? firstDueDate.plusDays(1)
+                    : firstDueDate;
+        } else {
+            anchorFirst = nextDate(startDate, frequency, excludeSundays);
+        }
+
+        String freq = frequency != null ? frequency.trim().toUpperCase() : "DIARIO";
+        LocalDate currentDate = anchorFirst;
         for (int i = 1; i <= installmentCount; i++) {
-            currentDate = nextDate(currentDate, frequency, excludeSundays);
+            if (i > 1) {
+                if ("MENSUAL".equals(freq) || "MONTHLY".equals(freq)) {
+                    LocalDate m = anchorFirst.plusMonths(i - 1L);
+                    currentDate = (excludeSundays && m.getDayOfWeek() == DayOfWeek.SUNDAY) ? m.plusDays(1) : m;
+                } else {
+                    currentDate = nextDate(currentDate, frequency, excludeSundays);
+                }
+            }
 
             BigDecimal cuota;
             if (i == installmentCount) {
@@ -175,6 +207,31 @@ public class CreateLoanUseCase {
         }
 
         return items;
+    }
+
+    /**
+     * Retorna la fecha acordada de primera cuota para un día de la semana elegido en un préstamo nuevo o renovación:
+     * si coincide con el día de desembolso salta +7 días; si es otro día retorna esa misma semana (p. ej. Mié -> Sáb).
+     */
+    public static LocalDate nextAgreedWeekday(LocalDate baseDate, DayOfWeek target) {
+        int rawDiff = (target.getValue() - baseDate.getDayOfWeek().getValue() + 7) % 7;
+        int diff = rawDiff == 0 ? 7 : rawDiff;
+        return baseDate.plusDays(diff);
+    }
+
+    /** Valida la fecha acordada de primera cuota según rol (Cobrador: hoy..+45 días; Admin: >= fecha de inicio). */
+    public LocalDate validateAgreedFirstDueDate(LocalDate firstDueDate, LocalDate minDate, boolean isCollector) {
+        if (firstDueDate == null) return null;
+        if (minDate != null && firstDueDate.isBefore(minDate)) {
+            throw new IllegalArgumentException("La fecha de primera cuota (" + firstDueDate + ") no puede ser anterior a la fecha del crédito (" + minDate + ").");
+        }
+        if (isCollector && minDate != null && firstDueDate.isAfter(minDate.plusDays(45))) {
+            throw new IllegalArgumentException("Como cobrador, la fecha de primera cuota no puede superar 45 días desde hoy.");
+        }
+        if (isExcludeSundaysEnabled() && firstDueDate.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            return firstDueDate.plusDays(1);
+        }
+        return firstDueDate;
     }
 
     public static boolean isFixedDateFrequency(String frequency) {
@@ -297,7 +354,7 @@ public class CreateLoanUseCase {
         return cursor;
     }
 
-    private boolean isExcludeSundaysEnabled() {
+    public boolean isExcludeSundaysEnabled() {
         if (settingRepository == null) return true;
         return settingRepository.findById("exclude_sundays")
                 .map(s -> !"false".equalsIgnoreCase(s.getSettingValue()))
@@ -412,9 +469,13 @@ public class CreateLoanUseCase {
         }
         Set<Integer> paidNumbers = cmd.paidInstallmentNumbers() != null ? cmd.paidInstallmentNumbers() : Collections.emptySet();
         boolean useAnchoredMigration = cmd.isMigration() && cmd.nextDueDate() != null && !isFixedDateFrequency(cmd.frequency());
+        LocalDate agreedFirstDue = null;
+        if (!cmd.isMigration() && cmd.nextDueDate() != null && !isFixedDateFrequency(cmd.frequency())) {
+            agreedFirstDue = validateAgreedFirstDueDate(cmd.nextDueDate(), cmd.startDate(), actor.isCollector());
+        }
         List<InstallmentPlanItem> plan = useAnchoredMigration
                 ? simulateAnchoredMigrationPlan(cmd.totalAgreed(), cmd.installmentCount(), cmd.frequency(), cmd.nextDueDate(), paidNumbers)
-                : simulatePlan(cmd.totalAgreed(), cmd.installmentCount(), cmd.frequency(), cmd.startDate());
+                : simulatePlan(cmd.totalAgreed(), cmd.installmentCount(), cmd.frequency(), cmd.startDate(), agreedFirstDue);
         LocalDate effectiveStartDate = useAnchoredMigration
                 ? computeAnchoredStartDate(cmd.nextDueDate(), cmd.installmentCount(), cmd.frequency(), paidNumbers)
                 : cmd.startDate();

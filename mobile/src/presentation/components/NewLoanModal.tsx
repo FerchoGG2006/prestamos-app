@@ -19,9 +19,13 @@ import { formatCOP, addDays as addDaysToDate } from '../../core/config/business-
 import {
   calculateLoanSummary,
   calculatePaperworkFee,
+  computeDefaultFirstDueDate,
   generateAnchoredMigrationSchedule,
+  getNextAgreedWeekdayDate,
   getUpcomingWeekdayDate,
+  validateAgreedFirstDueDate,
 } from '../../core/domain/calculator';
+import { findPotentialDuplicateCustomers } from '../../core/utils/customer-duplicates';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { localStore } from '../../infrastructure/storage/local-store';
 import { supabaseSyncService } from '../../infrastructure/sync/supabase-client';
@@ -116,7 +120,11 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   const [migrationNextDueDateStr, setMigrationNextDueDateStr] = useState<string>(
     () => todayStr
   );
-  const [calendarTarget, setCalendarTarget] = useState<'FIXED_DATE' | 'MIGRATION_PAYDAY'>('FIXED_DATE');
+  const [agreedFirstDueDateStr, setAgreedFirstDueDateStr] = useState<string>(
+    () => computeDefaultFirstDueDate(todayStr, initialFrequency || 'DAILY', localStore.getOfficeConfig().excludeSundays ?? true)
+  );
+  const [confirmDisbursementVisible, setConfirmDisbursementVisible] = useState(false);
+  const [calendarTarget, setCalendarTarget] = useState<'FIXED_DATE' | 'MIGRATION_PAYDAY' | 'AGREED_FIRST_DUE'>('FIXED_DATE');
   const [calendarModalVisible, setCalendarModalVisible] = useState(false);
   const [calendarYear, setCalendarYear] = useState<number>(() => {
     try {
@@ -186,12 +194,17 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
         setCustomerMode('EXISTING');
       }
 
+      const initFreq = initialFrequency || 'DAILY';
       if (initialFrequency) {
         setFrequency(initialFrequency);
       }
       if (initialFixedDueDate) {
         setFixedDueDateStr(initialFixedDueDate);
       }
+      setAgreedFirstDueDateStr(
+        computeDefaultFirstDueDate(todayStr, initFreq, localStore.getOfficeConfig().excludeSundays ?? true)
+      );
+      setConfirmDisbursementVisible(false);
       setMigrationNextDueDateStr(todayStr);
       const cfgRate = localStore.getOfficeConfig().defaultInterestRate || 0.2;
       setInterestPercentStr(String(Math.round(cfgRate * 100)));
@@ -234,15 +247,18 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   const parsedInstallmentCount = parseInt(installmentCountStr.replace(/\D/g, ''), 10) || 0;
   const installmentCount = isFixedDate ? 1 : parsedInstallmentCount;
 
-  const getFirstDueDate = (): string => {
-    if (isFixedDate) return fixedDueDateStr;
-    if (frequency === 'DAILY') return addDaysToDate(todayStr, 1);
-    if (frequency === 'WEEKLY') return addDaysToDate(todayStr, 7);
-    if (frequency === 'BIWEEKLY') return addDaysToDate(todayStr, 15);
-    if (frequency === 'MONTHLY') return addDaysToDate(todayStr, 30);
-    return addDaysToDate(todayStr, 1);
-  };
-  const firstDueDateStr = getFirstDueDate();
+  const firstDueDateStr = isFixedDate ? fixedDueDateStr : agreedFirstDueDateStr;
+
+  const potentialDuplicates = useMemo(() => {
+    if (customerMode !== 'NEW') return [];
+    const allCustomers = localStore.getCustomers();
+    return findPotentialDuplicateCustomers(allCustomers, {
+      fullName,
+      documentNumber,
+      phone,
+      whatsappPhone,
+    });
+  }, [customerMode, fullName, documentNumber, phone, whatsappPhone, customers]);
 
   const effectiveInterestRate = Math.max(0, (parseFloat(interestPercentStr.replace(',', '.')) || 0) / 100);
   const summary =
@@ -295,8 +311,13 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
     });
   }, [isMigration, isFixedDate, summary, frequency, migrationNextDueDateStr, paidInstallmentNums, officeConfig.excludeSundays]);
 
-  const openCalendarFor = (target: 'FIXED_DATE' | 'MIGRATION_PAYDAY') => {
-    const baseDate = target === 'MIGRATION_PAYDAY' ? migrationNextDueDateStr : fixedDueDateStr;
+  const openCalendarFor = (target: 'FIXED_DATE' | 'MIGRATION_PAYDAY' | 'AGREED_FIRST_DUE') => {
+    const baseDate =
+      target === 'MIGRATION_PAYDAY'
+        ? migrationNextDueDateStr
+        : target === 'AGREED_FIRST_DUE'
+        ? agreedFirstDueDateStr
+        : fixedDueDateStr;
     if (/^\d{4}-\d{2}-\d{2}$/.test(baseDate)) {
       const [y, m] = baseDate.split('-');
       setCalendarYear(parseInt(y, 10));
@@ -307,10 +328,16 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
   };
 
   const activeCalendarDate =
-    calendarTarget === 'MIGRATION_PAYDAY' ? migrationNextDueDateStr : fixedDueDateStr;
+    calendarTarget === 'MIGRATION_PAYDAY'
+      ? migrationNextDueDateStr
+      : calendarTarget === 'AGREED_FIRST_DUE'
+      ? agreedFirstDueDateStr
+      : fixedDueDateStr;
   const setActiveCalendarDate = (dateStr: string) => {
     if (calendarTarget === 'MIGRATION_PAYDAY') {
       setMigrationNextDueDateStr(dateStr);
+    } else if (calendarTarget === 'AGREED_FIRST_DUE') {
+      setAgreedFirstDueDateStr(dateStr);
     } else {
       setFixedDueDateStr(dateStr);
     }
@@ -351,6 +378,11 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
     if (freq === 'FIXED_DATE' && !fixedDueDateStr) {
       setFixedDueDateStr(addDaysToDate(todayStr, 7));
     }
+    if (freq !== 'FIXED_DATE') {
+      setAgreedFirstDueDateStr(
+        computeDefaultFirstDueDate(todayStr, freq, officeConfig.excludeSundays ?? true)
+      );
+    }
   };
 
   const debouncedCustomerSearch = useDebouncedValue(customerSearch, 180);
@@ -368,19 +400,19 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
     });
   }, [customers, debouncedCustomerSearch]);
 
-  const handleCreateLoan = async (keepOpenForNextTaco: boolean = false) => {
+  const validateLoanForm = (): boolean => {
     setFormError('');
     if (withLoan && isCollector && officeConfig.allowRouteNewLoans === false) {
       const msg = 'La oficina desactivó la creación de nuevos préstamos desde ruta para cobradores.';
       setFormError(msg);
       Alert.alert('Acción restringida por oficina', msg);
-      return;
+      return false;
     }
     if (withLoan && principal <= 0) {
       const msg = 'Ingrese un monto de capital mayor a $0.';
       setFormError(msg);
       Alert.alert('Capital inválido', msg);
-      return;
+      return false;
     }
     if (
       withLoan &&
@@ -391,19 +423,19 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
       const msg = `El monto ingresado (${formatCOP(principal)}) supera el tope máximo permitido por la oficina para préstamos nuevos (${formatCOP(officeConfig.maxNewLoanLimit)}).`;
       setFormError(msg);
       Alert.alert('Tope de crédito excedido', msg);
-      return;
+      return false;
     }
     if (withLoan && !isFixedDate && installmentCount <= 0) {
       const msg = `Ingrese una cantidad de ${currentFreqConfig.unitLabel} mayor a 0.`;
       setFormError(msg);
       Alert.alert('Plazo inválido', msg);
-      return;
+      return false;
     }
     if (withLoan && isFixedDate && !fixedDueDateStr) {
       const msg = 'Seleccione o ingrese la fecha fija de vencimiento.';
       setFormError(msg);
       Alert.alert('Fecha inválida', msg);
-      return;
+      return false;
     }
     if (
       withLoan &&
@@ -415,41 +447,67 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
       const msg = 'Seleccione un Día de pago válido (YYYY-MM-DD).';
       setFormError(msg);
       Alert.alert('Día de pago inválido', msg);
-      return;
+      return false;
     }
-
-    let targetCustomerId = selectedCustomerId;
-    let targetRouteId: string | undefined;
-    let targetCollectorId: string | undefined;
-
+    if (withLoan && !isMigration && !isFixedDate) {
+      const dateCheck = validateAgreedFirstDueDate({
+        firstDueDateStr: agreedFirstDueDateStr.trim(),
+        minDateStr: todayStr,
+        isCollector,
+        excludeSundays: officeConfig.excludeSundays ?? true,
+      });
+      if (!dateCheck.valid) {
+        const msg = dateCheck.error || 'Fecha de primera cuota inválida.';
+        setFormError(msg);
+        Alert.alert('Fecha de primera cuota inválida', msg);
+        return false;
+      }
+    }
     if (customerMode === 'NEW') {
       if (!fullName.trim() || !documentNumber.trim()) {
         const msg = 'Ingrese el nombre completo y el número de cédula del nuevo cliente.';
         setFormError(msg);
         Alert.alert('Campos requeridos', msg);
-        return;
+        return false;
       }
       const effectivePhone = phone.trim() || whatsappPhone.trim();
       if (!effectivePhone) {
         const msg = 'Ingrese el número telefónico del nuevo cliente.';
         setFormError(msg);
         Alert.alert('Teléfono requerido', msg);
-        return;
+        return false;
       }
       if (!dataConsentAccepted) {
         const msg = 'Marque la casilla de autorización de tratamiento de datos personales (Ley 1581) para continuar.';
         setFormError(msg);
         Alert.alert('Autorización requerida (Ley 1581)', msg);
-        return;
+        return false;
       }
-    } else {
-      if (!targetCustomerId) {
-        const msg = 'Seleccione un titular de la lista o cambie a la pestaña "Nuevo Cliente".';
-        setFormError(msg);
-        Alert.alert('Seleccione un cliente', msg);
-        return;
-      }
+    } else if (!selectedCustomerId) {
+      const msg = 'Seleccione un titular de la lista o cambie a la pestaña "Nuevo Cliente".';
+      setFormError(msg);
+      Alert.alert('Seleccione un cliente', msg);
+      return false;
     }
+    return true;
+  };
+
+  const handlePrimaryPress = () => {
+    if (!validateLoanForm()) return;
+    if (withLoan && !isMigration) {
+      setConfirmDisbursementVisible(true);
+      return;
+    }
+    handleCreateLoan(false);
+  };
+
+  const handleCreateLoan = async (keepOpenForNextTaco: boolean = false) => {
+    setConfirmDisbursementVisible(false);
+    if (!validateLoanForm()) return;
+
+    let targetCustomerId = selectedCustomerId;
+    let targetRouteId: string | undefined;
+    let targetCollectorId: string | undefined;
 
     setIsSubmitting(true);
     try {
@@ -506,6 +564,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
           routeId: targetRouteId,
           collectorId: targetCollectorId,
           fixedDueDate: isFixedDate ? fixedDueDateStr : undefined,
+          firstDueDate: !effectiveMigration && !isFixedDate ? agreedFirstDueDateStr.trim() : undefined,
           nextDueDate: effectiveMigration && !isFixedDate ? migrationNextDueDateStr.trim() : undefined,
           todayStr,
           isCardMigration: effectiveMigration,
@@ -560,7 +619,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
             customer: finalCustomer,
             loan: res.loan,
             paperworkFee: isPaperworkEnabled ? paperwork : 0,
-            firstDueDate: firstDueDateStr,
+            firstDueDate: res.installments[0]?.dueDate || firstDueDateStr,
           });
           const published = await supabaseSyncService.issueOfficialReceipt(draftReceipt);
           setLoanProcessingSteps([
@@ -944,6 +1003,97 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                   </View>
                 </View>
 
+                {potentialDuplicates.length > 0 && (
+                  <View
+                    style={{
+                      backgroundColor: '#FFFBEB',
+                      borderWidth: 1,
+                      borderColor: '#FCD34D',
+                      borderRadius: 10,
+                      padding: 10,
+                      marginBottom: 10,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+                      Posible cliente ya registrado ({potentialDuplicates.length})
+                    </Text>
+                    {potentialDuplicates.slice(0, 3).map((dup) => (
+                      <View
+                        key={dup.customer.id}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          backgroundColor: '#FFFFFF',
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: '#FDE68A',
+                          paddingHorizontal: 9,
+                          paddingVertical: 7,
+                          gap: 8,
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }} numberOfLines={1}>
+                            {dup.customer.fullName} {dup.isArchived ? '(Archivado)' : ''}
+                          </Text>
+                          <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#64748B' }} numberOfLines={1}>
+                            {dup.reasons.join(' • ')} · CC {dup.customer.documentNumber || 'S/D'}
+                          </Text>
+                        </View>
+                        {!dup.isArchived ? (
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor: '#0F766E',
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 7,
+                            }}
+                            onPress={() => {
+                              setCustomerMode('EXISTING');
+                              setSelectedCustomerId(dup.customer.id);
+                              setCustomerSearch('');
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                              Usar este
+                            </Text>
+                          </TouchableOpacity>
+                        ) : !isCollector ? (
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor: '#D97706',
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 7,
+                            }}
+                            onPress={async () => {
+                              try {
+                                await localStore.reactivateCustomer(dup.customer.id, 'ADMIN');
+                                setCustomerMode('EXISTING');
+                                setSelectedCustomerId(dup.customer.id);
+                                setCustomerSearch('');
+                                onSuccess();
+                              } catch (err: any) {
+                                Alert.alert('Error', err?.message || 'No se pudo reactivar el cliente.');
+                              }
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                              Reactivar y usar
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309' }}>
+                            Archivado
+                          </Text>
+                        )}
+                      </View>
+                    ))}
+                  </View>
+                )}
+
                 <View style={styles.formRow}>
                   <View style={{ flex: 1.2, minWidth: 0 }}>
                     <Text style={styles.fieldLabel}>Dirección</Text>
@@ -1202,6 +1352,164 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                     </TouchableOpacity>
                   ))}
                 </ScrollView>
+
+                {/* Fecha acordada de primera cuota (Admin y Cobrador en créditos nuevos) */}
+                {!isMigration && (
+                  <View
+                    style={{
+                      backgroundColor: '#F8FAFC',
+                      borderRadius: 12,
+                      padding: 10,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
+                          Primera cuota (acordada)
+                        </Text>
+                        <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#64748B' }}>
+                          {frequency === 'WEEKLY'
+                            ? 'Elige el día de pago acordado con el cliente'
+                            : isCollector
+                            ? 'Puedes acordar la primera cuota (máx. 45 días)'
+                            : 'Puedes elegir la fecha exacta de la 1ª cuota'}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => openCalendarFor('AGREED_FIRST_DUE')}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          backgroundColor: '#F0FDFA',
+                          borderWidth: 1,
+                          borderColor: '#5EEAD4',
+                          borderRadius: 8,
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                        }}
+                      >
+                        <Calendar size={12} color="#0F766E" />
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F766E' }}>
+                          {formatShortDateEs(agreedFirstDueDateStr)}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {frequency === 'WEEKLY' ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        {[
+                          { label: 'Lun', dow: 1 },
+                          { label: 'Mar', dow: 2 },
+                          { label: 'Mié', dow: 3 },
+                          { label: 'Jue', dow: 4 },
+                          { label: 'Vie', dow: 5 },
+                          { label: 'Sáb', dow: 6 },
+                        ].map((w) => {
+                          const targetDate = getNextAgreedWeekdayDate(todayStr, w.dow);
+                          const selectedDow = /^\d{4}-\d{2}-\d{2}$/.test(agreedFirstDueDateStr)
+                            ? new Date(agreedFirstDueDateStr + 'T00:00:00').getDay()
+                            : -1;
+                          const active = selectedDow === w.dow;
+                          return (
+                            <TouchableOpacity
+                              key={w.dow}
+                              onPress={() => setAgreedFirstDueDateStr(targetDate)}
+                              style={{
+                                flex: 1,
+                                minWidth: 42,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: active ? '#0F766E' : '#CBD5E1',
+                                backgroundColor: active ? '#0F766E' : '#FFFFFF',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: '800',
+                                  color: active ? '#FFFFFF' : '#334155',
+                                }}
+                              >
+                                {w.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {(() => {
+                          const defaultAuto = computeDefaultFirstDueDate(
+                            todayStr,
+                            frequency,
+                            officeConfig.excludeSundays ?? true
+                          );
+                          return (
+                            <>
+                              <TouchableOpacity
+                                onPress={() => setAgreedFirstDueDateStr(defaultAuto)}
+                                style={{
+                                  flex: 1,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  borderWidth: 1,
+                                  borderColor: agreedFirstDueDateStr === defaultAuto ? '#0F766E' : '#CBD5E1',
+                                  backgroundColor: agreedFirstDueDateStr === defaultAuto ? '#0F766E' : '#FFFFFF',
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: '800',
+                                    color: agreedFirstDueDateStr === defaultAuto ? '#FFFFFF' : '#334155',
+                                  }}
+                                >
+                                  Estándar ({formatShortDateEs(defaultAuto)})
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => openCalendarFor('AGREED_FIRST_DUE')}
+                                style={{
+                                  flex: 0.9,
+                                  flexDirection: 'row',
+                                  justifyContent: 'center',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  borderWidth: 1,
+                                  borderColor: agreedFirstDueDateStr !== defaultAuto ? '#0F766E' : '#CBD5E1',
+                                  backgroundColor: agreedFirstDueDateStr !== defaultAuto ? '#0F766E' : '#FFFFFF',
+                                }}
+                              >
+                                <Calendar
+                                  size={12}
+                                  color={agreedFirstDueDateStr !== defaultAuto ? '#FFFFFF' : '#334155'}
+                                />
+                                <Text
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: '800',
+                                    color: agreedFirstDueDateStr !== defaultAuto ? '#FFFFFF' : '#334155',
+                                  }}
+                                >
+                                  Otra fecha
+                                </Text>
+                              </TouchableOpacity>
+                            </>
+                          );
+                        })()}
+                      </View>
+                    )}
+                  </View>
+                )}
               </View>
             )}
 
@@ -1710,7 +2018,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
 
           <TouchableOpacity
             style={[styles.confirmBtn, isSubmitting && { opacity: 0.5 }]}
-            onPress={() => handleCreateLoan(false)}
+            onPress={handlePrimaryPress}
             disabled={isSubmitting}
           >
             <FilePlus2 size={18} color="#ffffff" style={{ marginRight: 8 }} />
@@ -1741,11 +2049,17 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
             <View style={styles.calendarModalHeader}>
               <View style={{ flex: 1, minWidth: 0, paddingRight: 10 }}>
                 <Text style={styles.calendarModalTitle}>
-                  {calendarTarget === 'MIGRATION_PAYDAY' ? 'Día de pago' : 'Fecha Fija de Pago'}
+                  {calendarTarget === 'MIGRATION_PAYDAY'
+                    ? 'Día de pago'
+                    : calendarTarget === 'AGREED_FIRST_DUE'
+                    ? 'Fecha de Primera Cuota'
+                    : 'Fecha Fija de Pago'}
                 </Text>
                 <Text style={styles.calendarModalSubtitle}>
                   {calendarTarget === 'MIGRATION_PAYDAY'
                     ? 'Elige la fecha de la próxima cuota (puede ser anterior si está en mora)'
+                    : calendarTarget === 'AGREED_FIRST_DUE'
+                    ? 'Elige el día acordado para cobrar la primera cuota'
                     : 'Selecciona el día acordado para el cobro'}
                 </Text>
               </View>
@@ -1891,7 +2205,11 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
 
             <View style={styles.calendarFooterRow}>
               <Text style={styles.calendarFooterPreview}>
-                {calendarTarget === 'MIGRATION_PAYDAY' ? 'Día de pago: ' : 'Fecha fija: '}
+                {calendarTarget === 'MIGRATION_PAYDAY'
+                  ? 'Día de pago: '
+                  : calendarTarget === 'AGREED_FIRST_DUE'
+                  ? '1ª cuota: '
+                  : 'Fecha fija: '}
                 <Text style={{ fontWeight: '800', color: COLORS.primary }}>{activeCalendarDate}</Text>
               </Text>
               <TouchableOpacity
@@ -1899,6 +2217,116 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                 onPress={() => setCalendarModalVisible(false)}
               >
                 <Text style={styles.calendarConfirmBtnText}>Aceptar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Confirmación previa al desembolso (modalidad destacada + aviso si la Base queda negativa) */}
+      <Modal
+        visible={confirmDisbursementVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmDisbursementVisible(false)}
+      >
+        <View style={styles.calendarModalBackdrop}>
+          <View style={[styles.calendarModalCard, { gap: 10 }]}>
+            <Text style={{ fontFamily: FONT_FAMILY, fontSize: 17, fontWeight: '900', color: '#0F172A' }}>
+              Confirmar Desembolso
+            </Text>
+
+            <View
+              style={{
+                backgroundColor: '#F0FDFA',
+                borderWidth: 1.5,
+                borderColor: '#5EEAD4',
+                borderRadius: 12,
+                padding: 12,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F766E', letterSpacing: 0.6 }}>
+                MODALIDAD DE PAGO SELECCIONADA
+              </Text>
+              <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                {currentFreqConfig.label.toUpperCase()}
+              </Text>
+              {summary && (
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#115E59', marginTop: 3 }}>
+                  {isFixedDate
+                    ? `Pago único de ${formatCOP(summary.totalAgreed)} el ${formatShortDateEs(fixedDueDateStr)}`
+                    : `${installmentCount} cuotas de ${formatCOP(summary.installmentAmount)} • 1ª cuota: ${formatShortDateEs(agreedFirstDueDateStr)}`}
+                </Text>
+              )}
+            </View>
+
+            <View style={{ gap: 5, paddingHorizontal: 2 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={{ fontSize: 12.5, color: '#64748B', fontWeight: '600' }}>Titular:</Text>
+                <Text style={{ fontSize: 12.5, color: '#0F172A', fontWeight: '800' }} numberOfLines={1}>
+                  {customerMode === 'NEW'
+                    ? fullName.trim()
+                    : customers.find((c) => c.id === selectedCustomerId)?.fullName || 'Cliente'}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={{ fontSize: 12.5, color: '#64748B', fontWeight: '600' }}>Capital prestado:</Text>
+                <Text style={{ fontSize: 12.5, color: '#0F172A', fontWeight: '800' }}>{formatCOP(principal)}</Text>
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={{ fontSize: 12.5, color: '#64748B', fontWeight: '600' }}>Efectivo neto a entregar:</Text>
+                <Text style={{ fontSize: 13.5, color: '#059669', fontWeight: '900' }}>{formatCOP(netCashToDeliver)}</Text>
+              </View>
+            </View>
+
+            {baseAvailable !== undefined && netCashToDeliver > baseAvailable && (
+              <View
+                style={{
+                  backgroundColor: '#FEF2F2',
+                  borderWidth: 1.5,
+                  borderColor: '#FCA5A5',
+                  borderRadius: 10,
+                  padding: 10,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '900', color: '#B91C1C' }}>
+                  Atención: tu Base en caja quedará negativa
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#991B1B', marginTop: 3, lineHeight: 16 }}>
+                  Base actual: {formatCOP(baseAvailable)}. Tras este desembolso quedará en{' '}
+                  <Text style={{ fontWeight: '900' }}>{formatCOP(baseAvailable - netCashToDeliver)}</Text>.
+                  Confirma solo si entregas ese dinero o inyecta capital después.
+                </Text>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  height: 44,
+                  borderRadius: 12,
+                  backgroundColor: '#F1F5F9',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={() => setConfirmDisbursementVisible(false)}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#475569' }}>Revisar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flex: 1.4,
+                  height: 44,
+                  borderRadius: 12,
+                  backgroundColor: '#0F766E',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={() => handleCreateLoan(false)}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>Sí, Desembolsar</Text>
               </TouchableOpacity>
             </View>
           </View>
