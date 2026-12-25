@@ -5,6 +5,7 @@ import com.cartera.settlement.application.CashLedger;
 import com.cartera.infrastructure.persistence.entity.CustomerEntity;
 import com.cartera.infrastructure.persistence.entity.InstallmentEntity;
 import com.cartera.infrastructure.persistence.entity.LoanEntity;
+import com.cartera.infrastructure.persistence.entity.PaymentAllocationEntity;
 import com.cartera.infrastructure.persistence.entity.PaymentEntity;
 import com.cartera.infrastructure.persistence.entity.PaymentPromiseEntity;
 import com.cartera.infrastructure.persistence.entity.RenewalEntity;
@@ -13,6 +14,7 @@ import com.cartera.infrastructure.persistence.repository.CashMovementRepository;
 import com.cartera.infrastructure.persistence.repository.CustomerRepository;
 import com.cartera.infrastructure.persistence.repository.InstallmentRepository;
 import com.cartera.infrastructure.persistence.repository.LoanRepository;
+import com.cartera.infrastructure.persistence.repository.PaymentAllocationRepository;
 import com.cartera.infrastructure.persistence.repository.PaymentPromiseRepository;
 import com.cartera.infrastructure.persistence.repository.PaymentRepository;
 import com.cartera.infrastructure.persistence.repository.RenewalRepository;
@@ -52,13 +54,14 @@ public class TodayCollectionsService {
     private final RenewalRepository renewalRepository;
     private final SystemSettingRepository settingRepository;
     private final OperatingDateResolver operatingDateResolver;
+    private final PaymentAllocationRepository paymentAllocationRepository;
 
     public TodayCollectionsService(CustomerRepository customerRepository,
                                    LoanRepository loanRepository,
                                    InstallmentRepository installmentRepository,
                                    PaymentRepository paymentRepository,
                                    CashMovementRepository cashMovementRepository) {
-        this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository, null, null, null, null, null);
+        this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository, null, null, null, null, null, null);
     }
 
     public TodayCollectionsService(CustomerRepository customerRepository,
@@ -67,7 +70,7 @@ public class TodayCollectionsService {
                                    PaymentRepository paymentRepository,
                                    CashMovementRepository cashMovementRepository,
                                    PaymentPromiseRepository paymentPromiseRepository) {
-        this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository, paymentPromiseRepository, null, null, null, null);
+        this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository, paymentPromiseRepository, null, null, null, null, null);
     }
 
     public TodayCollectionsService(CustomerRepository customerRepository,
@@ -79,7 +82,7 @@ public class TodayCollectionsService {
                                    RouteRepository routeRepository,
                                    RenewalRepository renewalRepository) {
         this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository,
-                paymentPromiseRepository, routeRepository, renewalRepository, null, null);
+                paymentPromiseRepository, routeRepository, renewalRepository, null, null, null);
     }
 
     public TodayCollectionsService(CustomerRepository customerRepository,
@@ -92,7 +95,21 @@ public class TodayCollectionsService {
                                    RenewalRepository renewalRepository,
                                    SystemSettingRepository settingRepository) {
         this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository,
-                paymentPromiseRepository, routeRepository, renewalRepository, settingRepository, null);
+                paymentPromiseRepository, routeRepository, renewalRepository, settingRepository, null, null);
+    }
+
+    public TodayCollectionsService(CustomerRepository customerRepository,
+                                   LoanRepository loanRepository,
+                                   InstallmentRepository installmentRepository,
+                                   PaymentRepository paymentRepository,
+                                   CashMovementRepository cashMovementRepository,
+                                   PaymentPromiseRepository paymentPromiseRepository,
+                                   RouteRepository routeRepository,
+                                   RenewalRepository renewalRepository,
+                                   SystemSettingRepository settingRepository,
+                                   OperatingDateResolver operatingDateResolver) {
+        this(customerRepository, loanRepository, installmentRepository, paymentRepository, cashMovementRepository,
+                paymentPromiseRepository, routeRepository, renewalRepository, settingRepository, operatingDateResolver, null);
     }
 
     @Autowired
@@ -105,7 +122,8 @@ public class TodayCollectionsService {
                                    RouteRepository routeRepository,
                                    RenewalRepository renewalRepository,
                                    @Autowired(required = false) SystemSettingRepository settingRepository,
-                                   @Autowired(required = false) OperatingDateResolver operatingDateResolver) {
+                                   @Autowired(required = false) OperatingDateResolver operatingDateResolver,
+                                   @Autowired(required = false) PaymentAllocationRepository paymentAllocationRepository) {
         this.customerRepository = customerRepository;
         this.loanRepository = loanRepository;
         this.installmentRepository = installmentRepository;
@@ -116,6 +134,7 @@ public class TodayCollectionsService {
         this.renewalRepository = renewalRepository;
         this.settingRepository = settingRepository;
         this.operatingDateResolver = operatingDateResolver;
+        this.paymentAllocationRepository = paymentAllocationRepository;
     }
 
     /**
@@ -593,10 +612,28 @@ public class TodayCollectionsService {
         Map<String, CustomerEntity> customerMap = customerRepository.findAll().stream()
                 .collect(Collectors.toMap(CustomerEntity::getId, c -> c, (a, b) -> a));
 
-        Set<String> loansPaidToday = paymentRepository.findByCreatedAtStartingWith(dateStr).stream()
+        List<PaymentEntity> appliedTodayPayments = paymentRepository.findByCreatedAtStartingWith(dateStr).stream()
                 .filter(p -> "APLICADO".equalsIgnoreCase(p.getStatus()) || "REGISTRADO".equalsIgnoreCase(p.getStatus()))
+                .toList();
+        Set<String> loansPaidToday = appliedTodayPayments.stream()
                 .map(PaymentEntity::getLoanId)
                 .collect(Collectors.toSet());
+
+        // Spec 026: Indexar lo abonado HOY por cuota (PaymentAllocation) para calcular la Meta real
+        // sin sumar cuotas adelantadas en días anteriores y sin reducir la Meta al cobrar hoy.
+        Map<String, BigDecimal> paidTodayByInstId = new HashMap<>();
+        Set<String> loansWithAllocationsToday = new HashSet<>();
+        if (paymentAllocationRepository != null && !appliedTodayPayments.isEmpty()) {
+            Map<String, String> todayPayLoan = appliedTodayPayments.stream()
+                    .filter(p -> p.getId() != null)
+                    .collect(Collectors.toMap(PaymentEntity::getId, PaymentEntity::getLoanId, (a, b) -> a));
+            for (PaymentAllocationEntity alloc : paymentAllocationRepository.findAll()) {
+                String lid = todayPayLoan.get(alloc.getPaymentId());
+                if (lid == null || alloc.getInstallmentId() == null || alloc.getAmount() == null) continue;
+                loansWithAllocationsToday.add(lid);
+                paidTodayByInstId.merge(alloc.getInstallmentId(), alloc.getAmount().max(BigDecimal.ZERO), BigDecimal::add);
+            }
+        }
 
         Set<String> loansWithActivePromise = (paymentPromiseRepository != null)
                 ? paymentPromiseRepository.findAll().stream()
@@ -630,22 +667,26 @@ public class TodayCollectionsService {
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
 
             BigDecimal overdueTotal = BigDecimal.ZERO;
+            BigDecimal paidTodayOnOverdue = BigDecimal.ZERO;
             InstallmentEntity oldestOverdue = null;
             InstallmentEntity dueTodayInst = null;
             InstallmentEntity nextFutureInst = null;
-            InstallmentEntity firstPendingInst = null;
 
             for (var inst : installments) {
                 LocalDate instDueDate = LocalDate.parse(inst.getDueDate());
                 BigDecimal pending = inst.getPendingAmount();
 
-                if (firstPendingInst == null && pending.signum() > 0) {
-                    firstPendingInst = inst;
-                }
-                if (pending.signum() > 0 && instDueDate.isBefore(effectiveDate)) {
-                    overdueTotal = overdueTotal.add(pending);
-                    if (oldestOverdue == null) {
-                        oldestOverdue = inst;
+                if (instDueDate.isBefore(effectiveDate)) {
+                    if (pending.signum() > 0) {
+                        overdueTotal = overdueTotal.add(pending);
+                        if (oldestOverdue == null) {
+                            oldestOverdue = inst;
+                        }
+                    }
+                    BigDecimal paidTodayThis = paidTodayByInstId.getOrDefault(inst.getId(), BigDecimal.ZERO);
+                    if (paidTodayThis.signum() > 0) {
+                        BigDecimal paidCap = inst.getPaidAmount() != null ? inst.getPaidAmount() : paidTodayThis;
+                        paidTodayOnOverdue = paidTodayOnOverdue.add(paidTodayThis.min(paidCap));
                     }
                 } else if (instDueDate.isEqual(effectiveDate)) {
                     dueTodayInst = inst;
@@ -654,13 +695,27 @@ public class TodayCollectionsService {
                 }
             }
 
-            // Meta esperada de hoy idéntica a Móvil (`local-store.ts`): cuota del día o primera pendiente en créditos diarios iniciados antes de hoy.
+            // Spec 026: Meta esperada de hoy idéntica a Móvil (`local-store.ts`):
+            // - Solo cuenta lo exigible hoy al inicio de la jornada (pending + abonado HOY a esta cuota).
+            // - Cuotas adelantadas en jornadas anteriores (pending = 0 y 0 abonado hoy) aportan $0.
+            // - Abonos realizados hoy a mora vencida conservan el denominador de la Meta para que el progreso alcance 100%.
             if (dueTodayInst != null && dueTodayInst.getAmount() != null) {
-                expectedTodayFromInstallments = expectedTodayFromInstallments.add(dueTodayInst.getAmount());
-            } else if (("DIARIO".equalsIgnoreCase(loan.getFrequency()) || "DAILY".equalsIgnoreCase(loan.getFrequency()))
-                    && !dateStr.equals(loan.getStartDate())
-                    && firstPendingInst != null && firstPendingInst.getAmount() != null) {
-                expectedTodayFromInstallments = expectedTodayFromInstallments.add(firstPendingInst.getAmount());
+                BigDecimal pendingToday = dueTodayInst.getPendingAmount() != null
+                        ? dueTodayInst.getPendingAmount().max(BigDecimal.ZERO)
+                        : BigDecimal.ZERO;
+                BigDecimal paidTodayOnInst = paidTodayByInstId.getOrDefault(dueTodayInst.getId(), BigDecimal.ZERO);
+                if (paidTodayOnInst.signum() == 0
+                        && pendingToday.signum() == 0
+                        && loansPaidToday.contains(loan.getId())
+                        && !loansWithAllocationsToday.contains(loan.getId())
+                        && !"ADELANTADA".equalsIgnoreCase(dueTodayInst.getStatus())) {
+                    paidTodayOnInst = dueTodayInst.getAmount();
+                }
+                BigDecimal owedAtStartOfToday = pendingToday.add(paidTodayOnInst).min(dueTodayInst.getAmount());
+                expectedTodayFromInstallments = expectedTodayFromInstallments.add(owedAtStartOfToday);
+            }
+            if (paidTodayOnOverdue.signum() > 0) {
+                expectedTodayFromInstallments = expectedTodayFromInstallments.add(paidTodayOnOverdue);
             }
 
             // Solo marcar PAGADO HOY cuando existe un pago real aplicado en la jornada operativa (Spec 022).
@@ -719,6 +774,40 @@ public class TodayCollectionsService {
                     itemRoute,
                     customer.getOrderIndex() != null ? customer.getOrderIndex() : 0
             ));
+        }
+
+        // Spec 026: Incluir también en la Meta del día las cuotas exigibles hoy (o vencidas pagadas hoy)
+        // de créditos que quedaron totalmente PAGADOS durante la jornada actual (así la Meta no cae al liquidar la última cuota).
+        if (!loansPaidToday.isEmpty()) {
+            Set<String> activeIds = activeLoans.stream().map(LoanEntity::getId).collect(Collectors.toSet());
+            for (var loan : loanRepository.findAll()) {
+                if (activeIds.contains(loan.getId()) || !loansPaidToday.contains(loan.getId())) continue;
+                String st = loan.getStatus() != null ? loan.getStatus().trim().toUpperCase() : "";
+                if (!("PAGADO".equals(st) || "PAID".equals(st))) continue;
+                CustomerEntity customer = customerMap.get(loan.getCustomerId());
+                if (customer == null) continue;
+                String itemRoute = normalizeRouteId(loan.getRouteId() != null ? loan.getRouteId() : customer.getRouteId());
+                if (filterByRoute && !normalizedSelectedRoute.equalsIgnoreCase(itemRoute)) continue;
+
+                List<InstallmentEntity> insts = installmentRepository.findByLoanIdOrderByInstallmentNumberAsc(loan.getId());
+                for (var inst : insts) {
+                    if (inst.getDueDate() == null) continue;
+                    LocalDate due = LocalDate.parse(inst.getDueDate());
+                    if (due.isEqual(effectiveDate) || due.isBefore(effectiveDate)) {
+                        BigDecimal paidTodayThis = paidTodayByInstId.getOrDefault(inst.getId(), BigDecimal.ZERO);
+                        if (paidTodayThis.signum() == 0
+                                && due.isEqual(effectiveDate)
+                                && !loansWithAllocationsToday.contains(loan.getId())
+                                && !"ADELANTADA".equalsIgnoreCase(inst.getStatus())
+                                && inst.getAmount() != null) {
+                            paidTodayThis = inst.getAmount();
+                        }
+                        if (paidTodayThis.signum() > 0 && inst.getAmount() != null) {
+                            expectedTodayFromInstallments = expectedTodayFromInstallments.add(paidTodayThis.min(inst.getAmount()));
+                        }
+                    }
+                }
+            }
         }
 
         // Respetar orden de visita sincronizado (orderIndex > 0 primero en orden ascendente)

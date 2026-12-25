@@ -722,16 +722,17 @@ async function testCollectorSettlementColdReloadImmutabilityAndCloudReconciliati
   if (settled.closingDisposition !== 'KEEP_IN_ROUTE' || (settled.withdrawnToOffice || 0) !== 0) {
     throw new Error('Cierre del cobrador debe preservar Opción A (KEEP_IN_ROUTE, withdrawnToOffice = 0)');
   }
-  if (localStore.getActiveSession().date !== calTomorrow) {
-    throw new Error(`Tras liquidar ${calToday}, la jornada activa debe ser ${calTomorrow}`);
+  const expectedNextAfterClose = localStore.computeNextOperatingDateAfterSettlement(calToday, routeA, calToday);
+  if (localStore.getActiveSession().date !== expectedNextAfterClose) {
+    throw new Error(`Tras liquidar ${calToday}, la jornada activa debe ser ${expectedNextAfterClose} (actual: ${localStore.getActiveSession().date})`);
   }
   assertEqual(
-    localStore.getDailyRouteMetrics(calTomorrow, routeA).collectedToday,
+    localStore.getDailyRouteMetrics(expectedNextAfterClose, routeA).collectedToday,
     0,
     'Cobrado hoy en nueva jornada debe ser $0'
   );
   assertEqual(
-    localStore.getDailyRouteMetrics(calTomorrow, routeA).openingRouteBase || 0,
+    localStore.getDailyRouteMetrics(expectedNextAfterClose, routeA).openingRouteBase || 0,
     227000,
     'Opción A: Base de inicio del día siguiente conserva los $227.000 en ruta'
   );

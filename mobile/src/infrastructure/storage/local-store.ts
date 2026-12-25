@@ -1012,8 +1012,114 @@ class LocalStore {
   }
 
   /**
-   * Alinea `activeSession` con `daily_settlements`: si la ruta activa ya cerró la fecha actual,
-   * avanza la jornada al siguiente día sin permitir retroceder a una fecha ya sellada.
+   * Spec 026: Determina si una fecha específica tiene actividad operativa sin liquidar
+   * (pagos completados, préstamos nuevos no migrados o movimientos de caja de la ruta).
+   */
+  public hasUnsettledActivityOnDate(dateStr: string, routeId?: string): boolean {
+    const cleanDate = (dateStr || '').trim();
+    if (!cleanDate || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return false;
+    const filterByRoute = Boolean(routeId && routeId !== 'ALL');
+    const loanRouteById = new Map<string, string>();
+    const cancelledLoanIds = new Set<string>();
+    for (const l of this.loans) {
+      loanRouteById.set(l.id, l.routeId || '');
+      if (l.status === 'CANCELLED') cancelledLoanIds.add(l.id);
+    }
+
+    const hasPayment = this.payments.some(
+      (p) =>
+        p.status === 'COMPLETED' &&
+        (p.createdAt || '').startsWith(cleanDate) &&
+        (!filterByRoute || loanRouteById.get(p.loanId) === routeId)
+    );
+    if (hasPayment) return true;
+
+    const hasActiveLoanCreated = this.loans.some(
+      (l) =>
+        l.status !== 'CANCELLED' &&
+        !this.isMigratedCardLoan(l) &&
+        l.startDate === cleanDate &&
+        (!filterByRoute || l.routeId === routeId)
+    );
+    if (hasActiveLoanCreated) return true;
+
+    const activeCategories = new Set([
+      'COLLECTION',
+      'EXPENSE',
+      'RECAUDO_OFICINA',
+      'CAPITAL_INJECTION',
+      'RETIRO_PAPELERIA',
+      'RENEWAL_DISBURSEMENT',
+      'LOAN_DISBURSEMENT',
+    ]);
+    return this.cashMovements.some((cm) => {
+      if (!(cm.createdAt || '').startsWith(cleanDate)) return false;
+      if (filterByRoute && cm.routeId !== routeId) return false;
+      if (!activeCategories.has(cm.category)) return false;
+      if (cm.category === 'LOAN_DISBURSEMENT' && cm.referenceId && cancelledLoanIds.has(cm.referenceId)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  private isSundayIso(dateStr: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+    return new Date(dateStr + 'T00:00:00').getDay() === 0;
+  }
+
+  /**
+   * Spec 026: Calcula la siguiente jornada operativa tras cerrar una liquidación:
+   * - Salta domingos si `excludeSundays` está activo (evita abrir jornadas fantasma en domingo).
+   * - Salta fechas ya liquidadas.
+   * - Si la fecha resultante sigue en el pasado (< hoy real) y no tiene actividad pendiente,
+   *   avanza automáticamente hasta la primera fecha pasada con actividad o hasta hoy real.
+   */
+  public computeNextOperatingDateAfterSettlement(
+    settledDateStr: string,
+    routeId?: string,
+    calendarTodayStr: string = getLocalTodayStr()
+  ): string {
+    const excludeSundays = this.officeConfig.excludeSundays ?? true;
+    const advanceOpenBusiness = (startIso: string): string => {
+      let cur = startIso;
+      let guard = 0;
+      while (
+        guard < 31 &&
+        (this.hasSettledRouteDate(routeId, cur) || (excludeSundays && this.isSundayIso(cur)))
+      ) {
+        cur = addDaysToDate(cur, 1);
+        guard += 1;
+      }
+      return cur;
+    };
+
+    let candidate = advanceOpenBusiness(addDaysToDate(settledDateStr, 1));
+    let catchupGuard = 0;
+    while (
+      catchupGuard < 60 &&
+      candidate < calendarTodayStr &&
+      !this.hasUnsettledActivityOnDate(candidate, routeId)
+    ) {
+      const next = addDaysToDate(candidate, 1);
+      if (next >= calendarTodayStr) {
+        candidate = this.hasSettledRouteDate(routeId, calendarTodayStr)
+          ? advanceOpenBusiness(addDaysToDate(calendarTodayStr, 1))
+          : calendarTodayStr;
+        break;
+      }
+      candidate = advanceOpenBusiness(next);
+      catchupGuard += 1;
+    }
+    return candidate;
+  }
+
+  /**
+   * Alinea `activeSession` con `daily_settlements`:
+   * - Si la ruta activa ya cerró la fecha actual, avanza a la siguiente jornada hábil sin retroceder.
+   * - Spec 026: Si la jornada abierta quedó en el pasado (< hoy real) SIN movimientos pendientes
+   *   (ej. domingos, festivos o días sin operar), auto-alinea al día calendario real para evitar
+   *   desfases de fechas y falsas etiquetas de "adelantada".
    */
   private reconcileActiveSessionWithSettlements(
     preferredRouteId?: string,
@@ -1030,6 +1136,7 @@ class LocalStore {
         : '';
     const targetRouteId = cleanPref || singleRouteId || existingSessionRoute || this.routes[0]?.id || '';
     const calendarToday = getLocalTodayStr();
+    const excludeSundays = this.officeConfig.excludeSundays ?? true;
 
     const prevDate = this.activeSession?.date || '';
     const prevRoute = this.activeSession?.routeId || '';
@@ -1064,7 +1171,41 @@ class LocalStore {
     let guard = 0;
     while (guard < 31 && this.hasSettledRouteDate(scopeRouteForCheck, candidateDate)) {
       candidateDate = addDaysToDate(candidateDate, 1);
+      if (excludeSundays && this.isSundayIso(candidateDate) && candidateDate !== calendarToday) {
+        candidateDate = addDaysToDate(candidateDate, 1);
+      }
       guard += 1;
+    }
+
+    // Spec 026: Auto-alineación de jornadas pasadas vacías (< hoy real).
+    // Si la jornada en el pasado tiene cobros/movimientos sin liquidar, SE CONSERVA abierta para no perder caja.
+    // Si está completamente vacía ($0 movimientos), avanza automáticamente hacia la primera fecha con actividad o hoy real.
+    let pastGuard = 0;
+    while (
+      pastGuard < 60 &&
+      candidateDate < calendarToday &&
+      !this.hasUnsettledActivityOnDate(candidateDate, scopeRouteForCheck)
+    ) {
+      const next = addDaysToDate(candidateDate, 1);
+      if (next >= calendarToday) {
+        candidateDate = calendarToday;
+        let postTodayGuard = 0;
+        while (postTodayGuard < 31 && this.hasSettledRouteDate(scopeRouteForCheck, candidateDate)) {
+          candidateDate = addDaysToDate(candidateDate, 1);
+          if (excludeSundays && this.isSundayIso(candidateDate)) {
+            candidateDate = addDaysToDate(candidateDate, 1);
+          }
+          postTodayGuard += 1;
+        }
+        break;
+      }
+      candidateDate = next;
+      let innerGuard = 0;
+      while (innerGuard < 31 && this.hasSettledRouteDate(scopeRouteForCheck, candidateDate)) {
+        candidateDate = addDaysToDate(candidateDate, 1);
+        innerGuard += 1;
+      }
+      pastGuard += 1;
     }
 
     const needsCreate = !this.activeSession;
@@ -2753,33 +2894,6 @@ class LocalStore {
     const activeLoanIds = new Set(activeLoans.map((l) => l.id));
     const scopedLoanIds = new Set(scopedLoans.map((l) => l.id));
 
-    // Capital activo en la calle y mora fáctica calculados en O(1) por préstamo activo usando índices en memoria
-    let activeCapitalInStreet = 0;
-    let overdueTotalAmount = 0;
-    let overdueCustomersCount = 0;
-    let expectedTodayFromInstallments = 0;
-
-    activeLoans.forEach((loan) => {
-      const loanInsts = this.getInstallmentsByLoanId(loan.id);
-      for (let k = 0; k < loanInsts.length; k++) {
-        activeCapitalInStreet += loanInsts[k].pendingAmount;
-      }
-      const delinq = calculateDelinquencyMetrics(loanInsts, todayStr);
-      if (delinq.hasDelinquency) {
-        overdueTotalAmount += delinq.overdueAmount;
-        overdueCustomersCount += 1;
-      }
-      const todayInst = loanInsts.find((i) => i.dueDate === todayStr);
-      if (todayInst) {
-        expectedTodayFromInstallments += todayInst.expectedAmount;
-      } else if (loan.frequency === 'DAILY' && loan.startDate !== todayStr) {
-        const nextPending = loanInsts.find((i) => i.pendingAmount > 0);
-        if (nextPending) {
-          expectedTodayFromInstallments += nextPending.expectedAmount;
-        }
-      }
-    });
-
     const sessionId = this.activeSession?.id;
     const isCurrentSessionDate = this.activeSession?.date === todayStr;
     const todayPayments = this.payments.filter(
@@ -2788,6 +2902,79 @@ class LocalStore {
         (!filterByRoute || scopedLoanIds.has(p.loanId)) &&
         (p.createdAt.startsWith(todayStr) || (isCurrentSessionDate && p.sessionId === sessionId))
     );
+
+    // Spec 026: Indexar lo abonado HOY por cuota para calcular la Meta real sin inflarla con cuotas
+    // adelantadas en días anteriores, y sin que la Meta desaparezca al cobrar hoy.
+    const paidTodayByInstallmentId = new Map<string, number>();
+    const loansPaidToday = new Set<string>();
+    const loansWithBreakdownToday = new Set<string>();
+    for (const p of todayPayments) {
+      loansPaidToday.add(p.loanId);
+      if (Array.isArray(p.installmentsBreakdown) && p.installmentsBreakdown.length > 0) {
+        loansWithBreakdownToday.add(p.loanId);
+        for (const item of p.installmentsBreakdown) {
+          if (!item?.installmentId) continue;
+          const prev = paidTodayByInstallmentId.get(item.installmentId) || 0;
+          paidTodayByInstallmentId.set(item.installmentId, prev + Math.max(0, Number(item.amountApplied) || 0));
+        }
+      }
+    }
+
+    // Capital activo en la calle, mora fáctica y meta real del día (sin cuotas pre-pagadas en días anteriores)
+    let activeCapitalInStreet = 0;
+    let overdueTotalAmount = 0;
+    let overdueCustomersCount = 0;
+    let expectedTodayFromInstallments = 0;
+    let paidTodayOnOverdue = 0;
+
+    // Spec 026: Evaluar Meta sobre créditos activos + créditos que terminaron de pagarse HOY
+    // (así, cuando un cliente paga su última cuota hoy y pasa a PAID, la Meta no se encoge a $0).
+    const metaTargetLoans = scopedLoans.filter(
+      (l) => l.status === 'ACTIVE' || (l.status === 'PAID' && loansPaidToday.has(l.id))
+    );
+
+    metaTargetLoans.forEach((loan) => {
+      const loanInsts = this.getInstallmentsByLoanId(loan.id);
+      const isActive = loan.status === 'ACTIVE';
+      for (let k = 0; k < loanInsts.length; k++) {
+        const inst = loanInsts[k];
+        if (isActive) {
+          activeCapitalInStreet += inst.pendingAmount;
+        }
+        if (inst.dueDate && inst.dueDate < todayStr) {
+          const paidTodayOnThis = paidTodayByInstallmentId.get(inst.id) || 0;
+          if (paidTodayOnThis > 0) {
+            paidTodayOnOverdue += Math.min(inst.paidAmount || 0, paidTodayOnThis);
+          }
+        }
+      }
+      if (isActive) {
+        const delinq = calculateDelinquencyMetrics(loanInsts, todayStr);
+        if (delinq.hasDelinquency) {
+          overdueTotalAmount += delinq.overdueAmount;
+          overdueCustomersCount += 1;
+        }
+      }
+      const todayInst = loanInsts.find((i) => i.dueDate === todayStr);
+      if (todayInst) {
+        let paidTodayOnInst = paidTodayByInstallmentId.get(todayInst.id) || 0;
+        // Respaldo para pagos históricos sin desglose que saldaron exactamente hoy
+        if (
+          paidTodayOnInst === 0 &&
+          todayInst.pendingAmount === 0 &&
+          todayInst.lastPaymentDate === todayStr &&
+          loansPaidToday.has(loan.id) &&
+          !loansWithBreakdownToday.has(loan.id)
+        ) {
+          paidTodayOnInst = todayInst.expectedAmount;
+        }
+        const owedAtStartOfToday = Math.min(
+          todayInst.expectedAmount,
+          Math.max(0, todayInst.pendingAmount) + paidTodayOnInst
+        );
+        expectedTodayFromInstallments += owedAtStartOfToday;
+      }
+    });
 
     const collectedCashToday = todayPayments
       .filter((p) => p.paymentMethod === 'CASH')
@@ -2799,12 +2986,9 @@ class LocalStore {
 
     const collectedToday = collectedCashToday + collectedDigitalToday;
 
-    const rawGoal = Math.max(
-      filterByRoute ? 0 : (this.activeSession?.expectedCollection || 0),
-      expectedTodayFromInstallments + overdueTotalAmount
-    );
-    // Si no hay meta válida definida, la meta es 0 (no se fuerza 1 falso para evitar Meta: $1 100%)
-    const expectedDailyGoal = Math.max(0, rawGoal);
+    // Spec 026: Meta 100% viva y exacta (cuotas exigibles hoy al inicio del día + mora al inicio del día).
+    // Nunca suma cuotas adelantadas en días anteriores ni queda inflada por expectedCollection congelado.
+    const expectedDailyGoal = Math.max(0, expectedTodayFromInstallments + overdueTotalAmount + paidTodayOnOverdue);
 
     const progressRatio = expectedDailyGoal > 0
       ? Math.min(1, Math.max(0, collectedToday / expectedDailyGoal))
@@ -5231,7 +5415,7 @@ class LocalStore {
     // Inmutabilidad e idempotencia: jamás permitir liquidar dos veces la misma ruta y fecha.
     const existingSettlement = this.getSettlementForRouteDate(targetRouteId, session.date);
     if (existingSettlement) {
-      const nextDayStr = addDaysToDate(session.date, 1);
+      const nextDayStr = this.computeNextOperatingDateAfterSettlement(session.date, targetRouteId);
       if (this.activeSession?.date === session.date) {
         await this.renewCollectionDayAfterSettlement(nextDayStr, {
           routeId: targetRouteId,
@@ -5428,8 +5612,8 @@ class LocalStore {
 
     // 2. REGLA FUNDAMENTAL DE NEGOCIO:
     // El día de cobro se renueva DESPUÉS de realizar la liquidación del día.
-    // Al liquidar con éxito la jornada, el sistema renueva la ruta para el siguiente día:
-    const nextDayStr = addDaysToDate(session.date, 1);
+    // Al liquidar con éxito la jornada, el sistema renueva la ruta para el siguiente día hábil (Spec 026):
+    const nextDayStr = this.computeNextOperatingDateAfterSettlement(session.date, targetRouteId);
     await this.renewCollectionDayAfterSettlement(nextDayStr, {
       routeId: targetRouteId,
       collectorId: targetCollectorId,

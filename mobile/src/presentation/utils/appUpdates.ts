@@ -3,8 +3,8 @@ import { Alert, AppState, Platform, Linking } from 'react-native';
 
 export const CURRENT_APP_VERSION = '1.2.18';
 export const CURRENT_VERSION_CODE = 20;
-export const OTA_PATCH_VERSION = '1.2.43';
-export const OTA_BUILD_DATE = '2026-12-23';
+export const OTA_PATCH_VERSION = '1.2.44';
+export const OTA_BUILD_DATE = '2026-12-25';
 export const WEB_BUILD_LABEL = `web ${OTA_PATCH_VERSION} (${OTA_BUILD_DATE})`;
 
 /**

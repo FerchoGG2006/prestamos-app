@@ -316,6 +316,10 @@ class UnifiedMobileDesktopParityTest {
         assertEquals(1, items.size());
         assertFalse(items.get(0).isPaidToday(), "Cuota pre-pagada días atrás NO puede contarse como PAGADO HOY");
         assertEquals("PRÓXIMA CUOTA", items.get(0).statusText());
+
+        // Spec 026: La cuota del 04-Dic ya adelantada el 01-Dic tampoco debe inflar la Meta del 04-Dic
+        DailyMetrics prepaidMetrics = collectionsService.getDailyMetricsForRoute(LocalDate.of(2026, 12, 4), routeId);
+        assertMoney("0", prepaidMetrics.expectedDailyGoal(), "Cuota adelantada en días anteriores debe aportar $0 a la Meta de hoy");
     }
 
     @Test
@@ -367,11 +371,15 @@ class UnifiedMobileDesktopParityTest {
                 "usr-adm-022"
         );
 
+        // Spec 026: Verificar avance exacto mismo día (12-01 -> 12-02) y publicación bidireccional en offices.settings
+        LocalDate sameDayNext = operatingDateResolver.advanceAfterSettlement(routeId, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 1));
+        assertEquals(LocalDate.of(2026, 12, 2), sameDayNext,
+                "Cerrar 2026-12-01 el mismo día debe avanzar exactamente a 2026-12-02");
         assertEquals(Optional.of(LocalDate.of(2026, 12, 2)), operatingDateResolver.getPersistedOperatingDate(routeId),
                 "Cerrar 2026-12-01 debe persistir jornada operativa 2026-12-02");
         assertEquals(LocalDate.of(2026, 12, 2),
-                operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 4)),
-                "Resolver debe devolver 2026-12-02 tras el cierre");
+                operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 1)),
+                "Resolver en el mismo día debe devolver 2026-12-02 tras el cierre");
 
         // Verificar que DesktopCloudSyncService publica activeOperatingDateByRoute en offices.settings
         SupabaseRegistryClient stubClient = new SupabaseRegistryClient();
@@ -388,6 +396,107 @@ class UnifiedMobileDesktopParityTest {
                 "offices.settings debe publicar activeOperatingDateByRoute para Móvil");
         assertEquals("2026-12-02", merged.path("activeOperatingDateMeta").path(routeId).path("date").asText());
         assertFalse(merged.path("activeOperatingDateMeta").path(routeId).path("updatedAt").asText().isBlank());
+
+        // Spec 026: Si han pasado días sin operar (12-02 y 12-03 vacíos) y llega 12-04, auto-alinea a 2026-12-04
+        assertEquals(LocalDate.of(2026, 12, 4),
+                operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 4)),
+                "Jornada pasada vacía (2026-12-02) debe auto-alinearse al calendario real (2026-12-04)");
+    }
+
+    @Test
+    void spec026MetaExcludesPrepaidAndCountsPartialPrepaidAndPaidTodayAccurately() {
+        String routeId = "route-meta-026";
+        String collectorId = "usr-col-meta026";
+        seedRouteAndUsers(routeId, collectorId, BigDecimal.ZERO);
+
+        LocalDate today = LocalDate.of(2026, 12, 16);
+
+        // Cliente 1: Cuota de hoy ($10.000) ya adelantada el 12-13 -> aporta $0
+        customerRepository.save(new CustomerEntity(
+                "c26-1", "Adelantado Total", "D26-1", "3000001", null,
+                "C1", "B1", "Bogota", "Comerciante", "T1", null, "ACTIVO", routeId, collectorId, "2026-12-01T08:00:00"
+        ));
+        loanRepository.save(new LoanEntity(
+                "l26-1", "c26-1", routeId, collectorId, null, "NUEVO", new BigDecimal("100000"), new BigDecimal("0.20"),
+                new BigDecimal("20000"), new BigDecimal("120000"), 12, "DIARIO", "2026-12-10", "2026-12-24",
+                "ACTIVO", "2026-12-10T08:00:00"
+        ));
+        installmentRepository.save(new InstallmentEntity(
+                "i26-1-1", "l26-1", 1, today.toString(), new BigDecimal("10000"), new BigDecimal("10000"), "ADELANTADA"
+        ));
+
+        // Cliente 2: Cuota de hoy ($10.000) con abono parcial previo de $4.000 el 12-14 -> aporta solo $6.000
+        customerRepository.save(new CustomerEntity(
+                "c26-2", "Adelantado Parcial", "D26-2", "3000002", null,
+                "C2", "B2", "Bogota", "Comerciante", "T2", null, "ACTIVO", routeId, collectorId, "2026-12-01T08:00:00"
+        ));
+        loanRepository.save(new LoanEntity(
+                "l26-2", "c26-2", routeId, collectorId, null, "NUEVO", new BigDecimal("100000"), new BigDecimal("0.20"),
+                new BigDecimal("20000"), new BigDecimal("120000"), 12, "DIARIO", "2026-12-10", "2026-12-24",
+                "ACTIVO", "2026-12-10T08:00:00"
+        ));
+        installmentRepository.save(new InstallmentEntity(
+                "i26-2-1", "l26-2", 1, today.toString(), new BigDecimal("10000"), new BigDecimal("4000"), "PARCIAL"
+        ));
+
+        // Cliente 3: Cuota de hoy ($15.000) pagada HOY con Payment + PaymentAllocation -> sigue aportando $15.000
+        customerRepository.save(new CustomerEntity(
+                "c26-3", "Pagado Hoy", "D26-3", "3000003", null,
+                "C3", "B3", "Bogota", "Comerciante", "T3", null, "ACTIVO", routeId, collectorId, "2026-12-01T08:00:00"
+        ));
+        loanRepository.save(new LoanEntity(
+                "l26-3", "c26-3", routeId, collectorId, null, "NUEVO", new BigDecimal("150000"), new BigDecimal("0.20"),
+                new BigDecimal("30000"), new BigDecimal("180000"), 12, "DIARIO", "2026-12-10", "2026-12-24",
+                "ACTIVO", "2026-12-10T08:00:00"
+        ));
+        installmentRepository.save(new InstallmentEntity(
+                "i26-3-1", "l26-3", 1, today.toString(), new BigDecimal("15000"), new BigDecimal("15000"), "PAGADA"
+        ));
+        paymentRepository.save(new PaymentEntity(
+                "p26-3", "idem-p26-3", "l26-3", "c26-3", collectorId, null,
+                new BigDecimal("15000"), "EFECTIVO", "APLICADO", today + "T10:00:00", "Pago de hoy"
+        ));
+        allocationRepository.save(new PaymentAllocationEntity("alloc-26-3", "p26-3", "i26-3-1", new BigDecimal("15000")));
+
+        // Cliente 4: Diario sin cuota hoy cuya próxima pendiente es futura (12-18) -> aporta $0
+        customerRepository.save(new CustomerEntity(
+                "c26-4", "Futuro Diario", "D26-4", "3000004", null,
+                "C4", "B4", "Bogota", "Comerciante", "T4", null, "ACTIVO", routeId, collectorId, "2026-12-01T08:00:00"
+        ));
+        loanRepository.save(new LoanEntity(
+                "l26-4", "c26-4", routeId, collectorId, null, "NUEVO", new BigDecimal("100000"), new BigDecimal("0.20"),
+                new BigDecimal("20000"), new BigDecimal("120000"), 12, "DIARIO", "2026-12-10", "2026-12-24",
+                "ACTIVO", "2026-12-10T08:00:00"
+        ));
+        installmentRepository.save(new InstallmentEntity(
+                "i26-4-1", "l26-4", 1, "2026-12-18", new BigDecimal("10000"), BigDecimal.ZERO, "PENDIENTE"
+        ));
+
+        DailyMetrics m = collectionsService.getDailyMetricsForRoute(today, routeId);
+        // Meta = $0 (c1) + $6.000 (c2) + $15.000 (c3) + $0 (c4) = $21.000
+        assertMoney("21000", m.expectedDailyGoal(), "Meta debe ser exactamente $21.000 ($6k parcial + $15k pagado hoy)");
+        assertMoney("15000", m.collectedToday(), "Cobrado hoy debe ser $15.000");
+    }
+
+    @Test
+    void spec026SaturdayCloseSkipsSundayAndHealsEmptyPastDates() {
+        String routeId = "route-sun-026";
+        String collectorId = "usr-col-sun026";
+        seedRouteAndUsers(routeId, collectorId, BigDecimal.ZERO);
+        settingRepository.save(new SystemSettingEntity("exclude_sundays", "true", "2026-12-01T00:00:00"));
+
+        // Sábado 2026-12-26 cerrado el mismo día -> debe saltar domingo 12-27 y abrir lunes 2026-12-28
+        LocalDate afterSat = operatingDateResolver.advanceAfterSettlement(
+                routeId, LocalDate.of(2026, 12, 26), LocalDate.of(2026, 12, 26)
+        );
+        assertEquals(LocalDate.of(2026, 12, 28), afterSat,
+                "Cerrar sábado con exclude_sundays=true debe saltar domingo y abrir lunes");
+
+        // Fecha pasada vacía 2026-12-16 cuando hoy real es 2026-12-25 -> debe auto-sanar a 2026-12-25
+        operatingDateResolver.recordRouteOperatingDate(routeId, LocalDate.of(2026, 12, 16), "2026-12-24T23:33:00Z", false);
+        LocalDate healed = operatingDateResolver.resolveOperatingDate(routeId, LocalDate.of(2026, 12, 25));
+        assertEquals(LocalDate.of(2026, 12, 25), healed,
+                "Jornada pasada vacía (2026-12-16) debe auto-alinearse a hoy real (2026-12-25)");
     }
 
     @Test

@@ -141,6 +141,8 @@ public class TodayCollectionsView extends VBox {
     }
 
     // Contadores y KPIs del Mini Bento Strip
+    private HBox pastSessionBanner;
+    private Label lblPastSessionBanner;
     private final Label lblCounter = new Label();
     private final Label lblKpiTarget = new Label("$ 0");
     private final Label lblKpiCollected = new Label("$ 0");
@@ -275,7 +277,17 @@ public class TodayCollectionsView extends VBox {
         btnRefresh.setOnAction(e -> refreshData());
 
         FlowPane actions = UiLabels.actionFlow(8, 8, btnPrintRouteSheet, btnReportExpense, btnRefresh);
-        top.getChildren().addAll(titleBox, actions);
+        pastSessionBanner = new HBox(10);
+        pastSessionBanner.setAlignment(Pos.CENTER_LEFT);
+        pastSessionBanner.setStyle("-fx-background-color: #fffbeb; -fx-border-color: #fcd34d; -fx-border-radius: 10; -fx-background-radius: 10; -fx-padding: 8 12;");
+        lblPastSessionBanner = new Label("");
+        lblPastSessionBanner.setWrapText(true);
+        lblPastSessionBanner.setStyle("-fx-text-fill: #92400e; -fx-font-size: 11.5px; -fx-font-weight: bold;");
+        HBox.setHgrow(lblPastSessionBanner, Priority.ALWAYS);
+        pastSessionBanner.getChildren().add(lblPastSessionBanner);
+        pastSessionBanner.setVisible(false);
+        pastSessionBanner.setManaged(false);
+        top.getChildren().addAll(titleBox, pastSessionBanner, actions);
         getChildren().add(top);
     }
 
@@ -1215,21 +1227,27 @@ public class TodayCollectionsView extends VBox {
         btnPillPagados.setText("Pagados (" + pagadosCount + ")");
         btnPillPromesas.setText("Promesas (" + promesasCount + ")");
 
-        // Actualizar KPIs mini strip (paridad exacta con Móvil)
+        // Actualizar KPIs mini strip (paridad exacta con Móvil — Spec 026: sin fallback que infle cuotas adelantadas)
         var m = collectionsService.getDailyMetrics(activeOperatingDate);
-        BigDecimal fallbackTarget = items.stream()
-                .filter(i -> i.statusText() == null
-                        || (!i.statusText().toUpperCase().contains("PRÓXIMA CUOTA") && !"AL DÍA".equalsIgnoreCase(i.statusText())))
-                .map(CollectionItem::installmentAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal target = (m.expectedDailyGoal() != null && m.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+        BigDecimal target = m.expectedDailyGoal() != null
                 ? m.expectedDailyGoal()
-                : fallbackTarget;
+                : BigDecimal.ZERO;
 
         lblKpiCollected.setText(CURRENCY.format(m.collectedToday() != null ? m.collectedToday() : BigDecimal.ZERO));
         lblKpiTarget.setText(CURRENCY.format(target));
         lblKpiPending.setText(cobrarHoyCount + " clientes");
         lblKpiOverdue.setText(CURRENCY.format(m.overdueAmount()) + " (" + moraCount + ")");
+
+        if (pastSessionBanner != null && lblPastSessionBanner != null) {
+            LocalDate calToday = LocalDate.now();
+            boolean pastOpen = activeOperatingDate != null && activeOperatingDate.isBefore(calToday);
+            if (pastOpen) {
+                lblPastSessionBanner.setText("Jornada pendiente del " + activeOperatingDate
+                        + " sin liquidar — Liquídala en Liquidación y Arqueo antes de cobrar hoy (" + calToday + ").");
+            }
+            pastSessionBanner.setVisible(pastOpen);
+            pastSessionBanner.setManaged(pastOpen);
+        }
 
         updateStats(filteredData != null ? filteredData : masterData);
     }

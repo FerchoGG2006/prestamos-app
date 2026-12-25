@@ -167,10 +167,29 @@ public class DashboardView extends VBox {
 
     private Label lblDate;
     private Label heroTitle;
+    private HBox pastSessionBanner;
+    private Label lblPastSessionMsg;
 
     private void buildView() {
         VBox contentBox = new VBox(20);
         contentBox.setPadding(new Insets(24, 28, 28, 28));
+
+        // 0. Aviso ámbar si hay una jornada anterior con movimientos sin liquidar (Spec 026)
+        pastSessionBanner = new HBox(12);
+        pastSessionBanner.setAlignment(Pos.CENTER_LEFT);
+        pastSessionBanner.setStyle("-fx-background-color: #fffbeb; -fx-border-color: #fcd34d; -fx-border-radius: 10; -fx-background-radius: 10; -fx-padding: 10 14;");
+        lblPastSessionMsg = new Label("");
+        lblPastSessionMsg.setWrapText(true);
+        lblPastSessionMsg.setStyle("-fx-text-fill: #92400e; -fx-font-size: 12px; -fx-font-weight: bold;");
+        HBox.setHgrow(lblPastSessionMsg, Priority.ALWAYS);
+        Button btnGoSettlePast = UiLabels.keepFullText(new Button("Ir a Liquidar"));
+        btnGoSettlePast.setStyle("-fx-background-color: #d97706; -fx-text-fill: white; -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 6 12; -fx-background-radius: 8; -fx-cursor: hand;");
+        btnGoSettlePast.setOnAction(e -> {
+            if (onNavigate != null) onNavigate.accept("Liquidación Diaria");
+        });
+        pastSessionBanner.getChildren().addAll(lblPastSessionMsg, btnGoSettlePast);
+        pastSessionBanner.setVisible(false);
+        pastSessionBanner.setManaged(false);
 
         // 1. Header con fecha ejecutiva + Filtro de Período + Modo Privacidad
         HBox headerRow = new HBox(12);
@@ -296,7 +315,7 @@ public class DashboardView extends VBox {
 
         welcomeBannerContainer.setVisible(false);
         welcomeBannerContainer.setManaged(false);
-        contentBox.getChildren().addAll(headerRow, welcomeBannerContainer, heroCard, alertsContainer, pillars, multiRouteCard, lblActionsTitle, actionCards);
+        contentBox.getChildren().addAll(headerRow, pastSessionBanner, welcomeBannerContainer, heroCard, alertsContainer, pillars, multiRouteCard, lblActionsTitle, actionCards);
 
         ScrollPane scrollPane = new ScrollPane(contentBox);
         scrollPane.setFitToWidth(true);
@@ -524,9 +543,9 @@ public class DashboardView extends VBox {
             actionableCount = items.size();
         }
 
-        BigDecimal expectedToday = (m.expectedDailyGoal() != null && m.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+        BigDecimal expectedToday = m.expectedDailyGoal() != null
                 ? m.expectedDailyGoal()
-                : fallbackExpected;
+                : BigDecimal.ZERO;
 
         double progressRatio = 0.0;
         if (expectedToday.compareTo(BigDecimal.ZERO) > 0) {
@@ -565,6 +584,16 @@ public class DashboardView extends VBox {
             lblDate.setText(liveDate + " • "
                     + (isAllRoutes ? "Consolidado Administrativo de Operación" : "Ruta Activa: " + routeScopeName)
                     + openNotice);
+        }
+        if (pastSessionBanner != null && lblPastSessionMsg != null) {
+            boolean pastOpen = operatingDate.isBefore(calendarToday);
+            if (pastOpen) {
+                lblPastSessionMsg.setText("Jornada pendiente del " + operatingDate
+                        + " sin liquidar. Liquida este día antes de registrar cobros de hoy ("
+                        + calendarToday + ") para evitar desfases de fecha.");
+            }
+            pastSessionBanner.setVisible(pastOpen);
+            pastSessionBanner.setManaged(pastOpen);
         }
         if (heroTitle != null) {
             String periodLabel = period.label().toUpperCase(Locale.ROOT);
@@ -676,9 +705,9 @@ public class DashboardView extends VBox {
                     if (it.isPaidToday()) rPaid++;
                 }
                 if (rActionable == 0 && !rItems.isEmpty()) rActionable = rItems.size();
-                BigDecimal rTarget = (rMetrics.expectedDailyGoal() != null && rMetrics.expectedDailyGoal().compareTo(BigDecimal.ZERO) > 0)
+                BigDecimal rTarget = rMetrics.expectedDailyGoal() != null
                         ? rMetrics.expectedDailyGoal()
-                        : rFallbackTarget;
+                        : BigDecimal.ZERO;
 
                 double rProgress = 0.0;
                 if (rTarget.compareTo(BigDecimal.ZERO) > 0) {

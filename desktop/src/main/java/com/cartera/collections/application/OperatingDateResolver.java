@@ -1,11 +1,13 @@
 package com.cartera.collections.application;
 
+import com.cartera.infrastructure.persistence.entity.CashMovementEntity;
 import com.cartera.infrastructure.persistence.entity.CollectionSessionEntity;
 import com.cartera.infrastructure.persistence.entity.DailySettlementEntity;
 import com.cartera.infrastructure.persistence.entity.LoanEntity;
 import com.cartera.infrastructure.persistence.entity.PaymentEntity;
 import com.cartera.infrastructure.persistence.entity.RouteEntity;
 import com.cartera.infrastructure.persistence.entity.SystemSettingEntity;
+import com.cartera.infrastructure.persistence.repository.CashMovementRepository;
 import com.cartera.infrastructure.persistence.repository.CollectionSessionRepository;
 import com.cartera.infrastructure.persistence.repository.DailySettlementRepository;
 import com.cartera.infrastructure.persistence.repository.LoanRepository;
@@ -15,6 +17,7 @@ import com.cartera.infrastructure.persistence.repository.SystemSettingRepository
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -48,14 +51,29 @@ public class OperatingDateResolver {
     private final LoanRepository loanRepository;
     private final RouteRepository routeRepository;
     private final SystemSettingRepository settingRepository;
+    private final CashMovementRepository cashMovementRepository;
 
+    public OperatingDateResolver(
+            DailySettlementRepository settlementRepository,
+            CollectionSessionRepository sessionRepository,
+            PaymentRepository paymentRepository,
+            LoanRepository loanRepository,
+            RouteRepository routeRepository,
+            SystemSettingRepository settingRepository
+    ) {
+        this(settlementRepository, sessionRepository, paymentRepository, loanRepository,
+                routeRepository, settingRepository, null);
+    }
+
+    @Autowired
     public OperatingDateResolver(
             @Autowired(required = false) DailySettlementRepository settlementRepository,
             @Autowired(required = false) CollectionSessionRepository sessionRepository,
             @Autowired(required = false) PaymentRepository paymentRepository,
             @Autowired(required = false) LoanRepository loanRepository,
             @Autowired(required = false) RouteRepository routeRepository,
-            @Autowired(required = false) SystemSettingRepository settingRepository
+            @Autowired(required = false) SystemSettingRepository settingRepository,
+            @Autowired(required = false) CashMovementRepository cashMovementRepository
     ) {
         this.settlementRepository = settlementRepository;
         this.sessionRepository = sessionRepository;
@@ -63,6 +81,14 @@ public class OperatingDateResolver {
         this.loanRepository = loanRepository;
         this.routeRepository = routeRepository;
         this.settingRepository = settingRepository;
+        this.cashMovementRepository = cashMovementRepository;
+    }
+
+    private boolean isExcludeSundaysEnabled() {
+        if (settingRepository == null) return true;
+        return settingRepository.findById("exclude_sundays")
+                .map(s -> !"false".equalsIgnoreCase(s.getSettingValue()))
+                .orElse(true);
     }
 
     public LocalDate resolveOperatingDate(String routeFilter) {
@@ -116,23 +142,43 @@ public class OperatingDateResolver {
     }
 
     /**
-     * Avanza la jornada operativa de la ruta tras cerrar una liquidación diaria,
-     * saltando cualquier fecha que ya figure liquidada (paridad con Móvil).
+     * Avanza la jornada operativa de la ruta tras cerrar una liquidación diaria (Spec 026):
+     * - Salta domingos cuando `exclude_sundays` está activo.
+     * - Salta fechas ya liquidadas.
+     * - Si el día siguiente queda en el pasado (< hoy real) sin actividad pendiente, salta hasta
+     *   la primera fecha con actividad sin liquidar o hasta el calendario real (paridad 1:1 con Móvil).
      */
     public LocalDate advanceAfterSettlement(String routeId, LocalDate settledDate) {
+        return advanceAfterSettlement(routeId, settledDate, LocalDate.now());
+    }
+
+    public LocalDate advanceAfterSettlement(String routeId, LocalDate settledDate, LocalDate calendarToday) {
+        LocalDate today = calendarToday != null ? calendarToday : LocalDate.now();
+        boolean excludeSundays = isExcludeSundaysEnabled();
         if (routeId == null || routeId.isBlank() || settledDate == null) {
-            return settledDate != null ? settledDate.plusDays(1) : LocalDate.now();
+            LocalDate base = settledDate != null ? settledDate.plusDays(1) : today;
+            return (excludeSundays && base.getDayOfWeek() == DayOfWeek.SUNDAY && !base.equals(today))
+                    ? base.plusDays(1)
+                    : base;
         }
         String cleanRoute = TodayCollectionsService.normalizeRouteId(routeId);
         Map<String, Set<String>> settledByRoute = loadSettledDatesByRoute();
+        Map<String, String> loanRouteMap = loadLoanRouteMap();
         Set<String> settled = new HashSet<>(settledByRoute.getOrDefault(cleanRoute, Set.of()));
         settled.add(settledDate.toString());
 
-        LocalDate next = settledDate.plusDays(1);
-        int guard = 0;
-        while (guard < 31 && settled.contains(next.toString())) {
-            next = next.plusDays(1);
-            guard++;
+        LocalDate next = advancePastSettledAndSundays(settledDate.plusDays(1), settled, excludeSundays);
+        int catchupGuard = 0;
+        while (catchupGuard < 60 && next.isBefore(today) && !hasUnsettledActivityOnDate(cleanRoute, next.toString(), loanRouteMap)) {
+            LocalDate step = next.plusDays(1);
+            if (!step.isBefore(today)) {
+                next = settled.contains(today.toString())
+                        ? advancePastSettledAndSundays(today.plusDays(1), settled, excludeSundays)
+                        : today;
+                break;
+            }
+            next = advancePastSettledAndSundays(step, settled, excludeSundays);
+            catchupGuard++;
         }
         recordRouteOperatingDate(cleanRoute, next, Instant.now().toString(), true);
         return next;
@@ -160,10 +206,30 @@ public class OperatingDateResolver {
         String lastSettled = settled.stream().max(String::compareTo).orElse("");
         String todayIso = calendarToday.toString();
 
+        boolean excludeSundays = isExcludeSundaysEnabled();
         Optional<LocalDate> persisted = getPersistedOperatingDate(routeId);
         if (persisted.isPresent()) {
             LocalDate candidate = persisted.get();
-            candidate = advancePastSettled(candidate, settled);
+            candidate = advancePastSettled(candidate, settled, excludeSundays, calendarToday);
+            // Spec 026: Auto-alinear jornadas pasadas vacías (< hoy real) hacia el calendario real,
+            // conservando intactas aquellas fechas pasadas que SÍ tengan movimientos sin liquidar.
+            int pastGuard = 0;
+            while (pastGuard < 60
+                    && candidate.isBefore(calendarToday)
+                    && !hasUnsettledActivityOnDate(routeId, candidate.toString(), loanRouteMap)) {
+                LocalDate step = candidate.plusDays(1);
+                if (!step.isBefore(calendarToday)) {
+                    candidate = settled.contains(calendarToday.toString())
+                            ? advancePastSettledAndSundays(calendarToday.plusDays(1), settled, excludeSundays)
+                            : calendarToday;
+                    break;
+                }
+                candidate = advancePastSettled(step, settled, excludeSundays, calendarToday);
+                pastGuard++;
+            }
+            if (!routeId.isBlank() && !candidate.equals(persisted.get())) {
+                recordRouteOperatingDate(routeId, candidate, Instant.now().toString(), true);
+            }
             return candidate;
         }
 
@@ -178,7 +244,7 @@ public class OperatingDateResolver {
             }
         }
 
-        return advancePastSettled(calendarToday, settled);
+        return advancePastSettled(calendarToday, settled, excludeSundays, calendarToday);
     }
 
     private String findLatestUnsettledPaymentDate(
@@ -227,10 +293,59 @@ public class OperatingDateResolver {
         return false;
     }
 
-    private static LocalDate advancePastSettled(LocalDate candidate, Set<String> settled) {
+    private boolean hasUnsettledActivityOnDate(String routeId, String dateIso, Map<String, String> loanRouteMap) {
+        if (hasAppliedPaymentsOnDate(routeId, dateIso, loanRouteMap)) {
+            return true;
+        }
+        if (loanRepository != null) {
+            for (LoanEntity l : loanRepository.findAll()) {
+                String st = l.getStatus() == null ? "" : l.getStatus().trim().toUpperCase(Locale.ROOT);
+                if ("ANULADO".equals(st) || "CANCELLED".equals(st)) continue;
+                String notes = l.getOperationType() == null ? "" : l.getOperationType().trim().toUpperCase(Locale.ROOT);
+                if (notes.contains("MIGRA")) continue;
+                if (dateIso.equals(l.getStartDate())) {
+                    String lRoute = TodayCollectionsService.normalizeRouteId(l.getRouteId());
+                    if (routeId.isBlank() || routeId.equalsIgnoreCase(lRoute)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (cashMovementRepository != null) {
+            for (CashMovementEntity cm : cashMovementRepository.findAll()) {
+                String created = cm.getCreatedAt();
+                if (created == null || !created.startsWith(dateIso)) continue;
+                String cat = cm.getCategory() == null ? "" : cm.getCategory().trim().toUpperCase(Locale.ROOT);
+                if ("ANULACION_PAGO".equals(cat) || "PAYMENT_REVERSAL".equals(cat)
+                        || "ANULACION_CREDITO".equals(cat) || "LOAN_CANCELLATION".equals(cat)) {
+                    continue;
+                }
+                String cmRoute = TodayCollectionsService.normalizeRouteId(cm.getRouteId());
+                if (routeId.isBlank() || routeId.equalsIgnoreCase(cmRoute)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static LocalDate advancePastSettled(LocalDate candidate, Set<String> settled, boolean excludeSundays, LocalDate calendarToday) {
         LocalDate cur = candidate;
         int guard = 0;
         while (guard < 31 && settled.contains(cur.toString())) {
+            cur = cur.plusDays(1);
+            if (excludeSundays && cur.getDayOfWeek() == DayOfWeek.SUNDAY && !cur.equals(calendarToday)) {
+                cur = cur.plusDays(1);
+            }
+            guard++;
+        }
+        return cur;
+    }
+
+    private static LocalDate advancePastSettledAndSundays(LocalDate candidate, Set<String> settled, boolean excludeSundays) {
+        LocalDate cur = candidate;
+        int guard = 0;
+        while (guard < 31 && (settled.contains(cur.toString()) || (excludeSundays && cur.getDayOfWeek() == DayOfWeek.SUNDAY))) {
             cur = cur.plusDays(1);
             guard++;
         }

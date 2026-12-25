@@ -33,7 +33,7 @@ import {
 } from '../../../core/utils/route-sheet-pdf';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCOP, getFrequencyLabel, getInitials } from '../../../core/config/business-rules';
-import { calculateDelinquencyMetrics } from '../../../core/domain/calculator';
+import { calculateDelinquencyMetrics, getLocalTodayStr } from '../../../core/domain/calculator';
 import { COLORS, TYPOGRAPHY, FONT_FAMILY } from '../../theme/colors';
 import { localStore, safeStorage } from '../../../infrastructure/storage/local-store';
 import { cloudSyncEngine } from '../../../infrastructure/sync/cloud-sync';
@@ -509,50 +509,74 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
           )
         : false;
 
-      const isPaidToday =
-        hasPaymentRecordToday ||
-        todayInstallment?.status === 'PAGADA' ||
-        todayInstallment?.status === 'ADELANTADA' ||
-        (todayInstallment ? todayInstallment.pendingAmount === 0 : false);
+      const isPrepaidForToday =
+        !hasPaymentRecordToday &&
+        Boolean(
+          todayInstallment &&
+            (todayInstallment.pendingAmount === 0 ||
+              todayInstallment.status === 'ADELANTADA' ||
+              todayInstallment.status === 'PAGADA')
+        );
+
+      const isPaidToday = hasPaymentRecordToday;
 
       const todayNonPayment = nonPaymentVisits.find(
         (v) => v.customerId === customer.id && v.date === todayStr
       );
       const hasNonPaymentToday = !!todayNonPayment;
 
-      // El cliente ya fue gestionado hoy (cobrado o novedad de no-pago registrada)
+      // El cliente ya fue gestionado hoy (cobrado hoy o novedad de no-pago registrada hoy)
       const isHandledToday = isPaidToday || hasNonPaymentToday;
 
       const isOverdue = delinquency.hasDelinquency;
       const hasPromise = !!todayPromise;
+      // Spec 026: Un crédito diario solo vence hoy si tiene cuota exigible hoy o vencida (<= todayStr).
+      // Si ya adelantó cuotas y su próxima cuota pendiente es futura (> todayStr), NO entra en 'Cobrar Hoy'.
       const isDueToday =
         !isCreatedToday &&
+        !isPrepaidForToday &&
         ((!!todayInstallment &&
           todayInstallment.pendingAmount > 0 &&
           (todayInstallment.status === 'PENDIENTE' || todayInstallment.status === 'PARCIAL')) ||
-          (activeLoan.frequency === 'DAILY' && !!nextPendingInstallment && !isPaidToday));
+          (activeLoan.frequency === 'DAILY' &&
+            !!nextPendingInstallment &&
+            nextPendingInstallment.dueDate <= todayStr &&
+            !isPaidToday));
       const isUpToDate = !isOverdue;
 
-      // Total sugerido a cobrar hoy
-      const currentInstallmentForToday = isCreatedToday
+      // Total sugerido a cobrar hoy (0 si hoy está pre-pagado y sin mora)
+      const currentInstallmentForToday = isCreatedToday || isPrepaidForToday
         ? undefined
-        : todayInstallment || (activeLoan.frequency === 'DAILY' ? nextPendingInstallment : undefined);
+        : todayInstallment ||
+          (activeLoan.frequency === 'DAILY' && nextPendingInstallment && nextPendingInstallment.dueDate <= todayStr
+            ? nextPendingInstallment
+            : undefined);
       const expectedToday = isCreatedToday
         ? 0
+        : isPrepaidForToday
+        ? delinquency.overdueAmount
         : currentInstallmentForToday
         ? currentInstallmentForToday.pendingAmount + delinquency.overdueAmount
         : delinquency.overdueAmount > 0
         ? delinquency.overdueAmount
-        : activeLoan.installmentAmount;
+        : 0;
 
       let dueDateDisplay = '';
       if (isPaidToday) {
         dueDateDisplay = 'Pagado hoy';
       } else if (isCreatedToday) {
         dueDateDisplay = 'CRÉDITO NUEVO (1ª cuota mañana)';
+      } else if (isPrepaidForToday && !isOverdue) {
+        dueDateDisplay = nextPendingInstallment
+          ? `Adelantada · Próx: ${formatDateLabel(nextPendingInstallment.dueDate)}`
+          : 'Cuota adelantada · Al día';
       } else if (todayInstallment && todayInstallment.dueDate === todayStr) {
         dueDateDisplay = 'Cobro: Hoy';
-      } else if (activeLoan.frequency === 'DAILY' && nextPendingInstallment) {
+      } else if (
+        activeLoan.frequency === 'DAILY' &&
+        nextPendingInstallment &&
+        nextPendingInstallment.dueDate <= todayStr
+      ) {
         dueDateDisplay = 'Cobro: Hoy';
       } else if (isOverdue) {
         const oldestOverdue = customerInstallments.find(
@@ -583,6 +607,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         amortizationRatio,
         amortizationPercentage,
         isCreatedToday,
+        isPrepaidForToday,
         isPaidToday,
         hasPaymentRecordToday,
         todayNonPayment,
@@ -819,6 +844,57 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
     { key: 'MONTHLY', label: 'Mensuales', count: freqCounts.MONTHLY },
   ];
 
+  const calendarTodayIso = getLocalTodayStr();
+  const isPastOpenSession = Boolean(todayStr && calendarTodayIso && todayStr < calendarTodayIso);
+
+  const renderPastOpenSessionBanner = () => {
+    if (!isPastOpenSession) return null;
+    const actionHandler = isAdminMode ? onOpenSettlement : onOpenDailyReport;
+    const actionLabel = isAdminMode ? 'Liquidar' : 'Mi Cuadre';
+    return (
+      <View
+        style={{
+          marginHorizontal: 14,
+          marginTop: 8,
+          marginBottom: 4,
+          backgroundColor: '#FFFBEB',
+          borderWidth: 1,
+          borderColor: '#FCD34D',
+          borderRadius: 12,
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+            Jornada pendiente del {todayStr} sin liquidar
+          </Text>
+          <Text style={{ fontSize: 11, color: '#B45309', marginTop: 2 }}>
+            Liquida esta jornada antes de cobrar hoy ({calendarTodayIso}) para evitar desfases de fecha.
+          </Text>
+        </View>
+        {actionHandler && (
+          <TouchableOpacity
+            onPress={actionHandler}
+            activeOpacity={0.8}
+            style={{
+              backgroundColor: '#D97706',
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>{actionLabel}</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
   const renderAdminGeneralDashboard = () => {
     const allRoutes = localStore.getRoutes();
     const allUsers = localStore.getUsers();
@@ -871,6 +947,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         }
       >
         {/* 2. FILA DE FILTRO DISCRETO: SELECTOR DE RUTA + EN LÍNEA */}
+        {renderPastOpenSessionBanner()}
         <View style={styles.adminFilterBarContainer}>
           {onOpenRouteSelector ? (
             <TouchableOpacity
@@ -1298,6 +1375,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
       }
     >
       {/* 1. HERO FINTECH LIMPIO: COBRO PLENO DE LA RUTA */}
+      {renderPastOpenSessionBanner()}
       <View style={styles.cleanHeroCard}>
         <View style={styles.cleanHeroTopRow}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1666,6 +1744,10 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
       badgeStyle = styles.badgeParcial;
       badgeTextStyle = styles.badgeParcialText;
       badgeLabel = '◐ Abono parcial';
+    } else if (item.isPrepaidForToday) {
+      badgeStyle = { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' };
+      badgeTextStyle = { color: '#3730A3' };
+      badgeLabel = 'Adelantada';
     } else if (!item.isDueToday) {
       badgeStyle = styles.badgeAlDia;
       badgeTextStyle = styles.badgeAlDiaText;
@@ -1901,6 +1983,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         </View>
 
         {/* FILA 2: BADGES SEMÁNTICOS CON RESPIRACIÓN Y NITIDEZ */}
+        {renderPastOpenSessionBanner()}
         <View style={styles.routeHeaderBadgesRow}>
           <View style={styles.routeBadgePillPending}>
             <View style={styles.badgePendingDot} />
