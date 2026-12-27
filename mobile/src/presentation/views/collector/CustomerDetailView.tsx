@@ -28,6 +28,7 @@ import { formatCOP, addDays } from '../../../core/config/business-rules';
 import { calculateDelinquencyMetrics } from '../../../core/domain/calculator';
 import { localStore } from '../../../infrastructure/storage/local-store';
 import { supabaseSyncService } from '../../../infrastructure/sync/supabase-client';
+import { cloudSyncEngine } from '../../../infrastructure/sync/cloud-sync';
 import {
   OfficialReceiptData,
   buildPaymentOfficialReceipt,
@@ -357,6 +358,7 @@ export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
         supabaseSyncService
           .voidOfficialReceipt('PAYMENT', auditModalState.targetPayment.id, 'REVERSED')
           .catch(() => {});
+        cloudSyncEngine.scheduleRealtimeSync(150);
         Alert.alert(
           'Abono Anulado',
           'El abono fue revertido de las cuotas y se registró el movimiento compensatorio en caja y auditoría.'
@@ -372,6 +374,7 @@ export const CustomerDetailView: React.FC<CustomerDetailViewProps> = ({
         supabaseSyncService
           .voidOfficialReceipt('LOAN', auditModalState.targetLoan.id, 'CANCELLED')
           .catch(() => {});
+        cloudSyncEngine.scheduleRealtimeSync(150);
         Alert.alert(
           'Crédito Anulado',
           'El crédito fue marcado como CANCELLED y su desembolso fue reintegrado a la base de caja con registro en auditoría.'

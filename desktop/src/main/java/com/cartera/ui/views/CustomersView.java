@@ -5,6 +5,7 @@ import com.cartera.infrastructure.persistence.repository.*;
 import com.cartera.infrastructure.security.UserSessionContext;
 import com.cartera.loans.application.CancelLoanUseCase;
 import com.cartera.payments.application.ReversePaymentUseCase;
+import com.cartera.receipts.application.OfficialReceiptService;
 import com.cartera.ui.util.UiLabels;
 import com.cartera.ui.util.WhatsAppReceiptUtil;
 import javafx.beans.property.SimpleObjectProperty;
@@ -1398,6 +1399,7 @@ public class CustomersView extends VBox {
                                 dlg.showAndWait().ifPresent(reason -> {
                                     try {
                                         reversePaymentUseCase.execute(finalPayId, reason);
+                                        OfficialReceiptService.voidReceiptAsync("PAYMENT", finalPayId, "REVERSED");
                                         modal.close();
                                         refresh();
                                         if (loansView != null) loansView.refresh();

@@ -6,7 +6,9 @@ import { hashPassword, isHashedPassword, verifyPassword } from '../../../core/ut
 const assert = {
   equal<T>(actual: T, expected: T, msg?: string) {
     if (actual !== expected) {
-      throw new Error(msg || `Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+      throw new Error(
+        `${msg ? msg + ' — ' : ''}Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`
+      );
     }
   },
   deepEqual(actual: unknown, expected: unknown, msg?: string) {
@@ -1501,7 +1503,383 @@ export const cloudSyncSafetyTests = (async () => {
       }
     }
 
-    console.log('PASS cloud-sync-safety.test.ts (86/86 assertions)');
+    // 19. Regresión anular-abono-no-reversa-base:
+    //     (a) Reverso de abono baja exactamente la Base incluso tras desembolso posterior con caja negativa
+    //     (b) Carrera de mergeCloudPortfolio con snapshot remoto atrasado (COMPLETED + PAGADA) NO resucita pago ni cuota
+    //     (c) Conflicto 23505/409 en lote de pagos reintenta con ignoreDuplicates:false y fallback UPDATE por idempotency_key
+    //     (d) Bloqueo de reverso en jornada SETTLED y crédito RENEWED; abono digital del día baja collectedDigitalToday
+    {
+      await localStore.resetToCleanProduction();
+      const revRouteId = 'rt-rev-base-test';
+      const revColId = 'usr-col-rev-base';
+      const revAdminId = 'usr-adm-rev-base';
+      const revDay = '2026-12-26';
+      await localStore.saveUsersAndRoutes(
+        [
+          {
+            id: revAdminId,
+            name: 'Admin Rev',
+            username: 'admin-rev',
+            password: 'hash',
+            email: 'admin@rev.local',
+            role: 'ADMIN',
+            assignedRouteIds: ['ALL', revRouteId],
+            isActive: true,
+            createdAt: revDay,
+          },
+          {
+            id: revColId,
+            name: 'Cobrador Rev',
+            username: 'col-rev',
+            password: 'hash',
+            email: 'col@rev.local',
+            role: 'COLLECTOR',
+            assignedRouteIds: [revRouteId],
+            isActive: true,
+            createdAt: revDay,
+          },
+        ],
+        [
+          {
+            id: revRouteId,
+            name: 'Ruta Reverso Base',
+            code: 'REV-01',
+            collectorId: revColId,
+            isActive: true,
+            initialCashBase: 50000,
+            targetAdministrative: 0,
+            expectedCustomersCount: 2,
+            createdAt: revDay,
+          },
+        ]
+      );
+      await localStore.updateOfficeConfig({ paperworkFeeEnabled: false }, { markPoliciesDirty: false });
+
+      const custA = await localStore.createCustomer({
+        fullName: 'Cliente Abono Reversado',
+        documentNumber: '90088001',
+        phone: '3001110001',
+        address: 'Calle 1',
+        neighborhood: 'Centro',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: revDay,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      const custB = await localStore.createCustomer({
+        fullName: 'Cliente Prestamo Posterior',
+        documentNumber: '90088002',
+        phone: '3001110002',
+        address: 'Calle 2',
+        neighborhood: 'Centro',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: revDay,
+      });
+
+      const loanA = await localStore.createLoan({
+        customerId: custA.id,
+        principal: 100000,
+        interestRate: 0.2,
+        installmentCount: 12,
+        frequency: 'DAILY',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: '2026-12-20',
+        isCardMigration: true,
+      });
+      const payCash = await localStore.recordPayment({
+        loanId: loanA.loan.id,
+        amountReceived: 10000,
+        paymentMethod: 'CASH',
+        collectorId: revColId,
+        todayStr: revDay,
+        idempotencyKey: 'idem-rev-cash-1',
+      });
+      const payDigital = await localStore.recordPayment({
+        loanId: loanA.loan.id,
+        amountReceived: 10000,
+        paymentMethod: 'NEQUI',
+        collectorId: revColId,
+        todayStr: revDay,
+        idempotencyKey: 'idem-rev-digital-1',
+      });
+
+      // Desembolso regular el mismo día superior a la base disponible -> lleva Base a negativo (-$140k)
+      await localStore.createLoan({
+        customerId: custB.id,
+        principal: 200000,
+        interestRate: 0.2,
+        installmentCount: 24,
+        frequency: 'DAILY',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: revDay,
+        isCardMigration: false,
+      });
+
+      const beforeRev = localStore.getDailyRouteMetrics(revDay, revRouteId);
+      // Base esperada: 50k (inicial) + 10k (efectivo) - 200k (desembolso) = -140k; Digital = 10k
+      assert.equal(beforeRev.cashAvailableInHand, -140000, 'Base antes de anular abono con préstamo posterior');
+      assert.equal(beforeRev.collectedDigitalToday, 10000, 'Digital antes de anular abono digital');
+
+      // Capturar snapshot remoto atrasado (antes del reverso) para simular carrera de pullOnlyFromCloud
+      const staleRemotePayments = JSON.parse(JSON.stringify(localStore.getPayments()));
+      const staleRemoteInstallments = JSON.parse(JSON.stringify(localStore.getInstallments()));
+      const staleRemoteLoans = JSON.parse(JSON.stringify(localStore.getLoans()));
+
+      // (a) Anular abono en efectivo -> Base debe bajar exactamente -$10.000 (-140k -> -150k)
+      await localStore.reversePayment({
+        paymentId: payCash.payment.id,
+        reason: 'Error de digitacion',
+        userRole: 'ADMIN',
+        userId: revAdminId,
+        todayStr: revDay,
+      });
+      const afterCashRev = localStore.getDailyRouteMetrics(revDay, revRouteId);
+      assert.equal(
+        afterCashRev.cashAvailableInHand,
+        beforeRev.cashAvailableInHand - 10000,
+        'Anular abono en efectivo debe bajar la Base en exactamente -$10.000 aunque haya desembolsos con caja negativa'
+      );
+      assert.equal(
+        afterCashRev.activeCapitalInStreet,
+        beforeRev.activeCapitalInStreet + 10000,
+        'Anular abono en efectivo debe subir la Cartera en Calle en exactamente +$10.000'
+      );
+      assert.equal(
+        afterCashRev.totalAdministrativeCapital,
+        beforeRev.totalAdministrativeCapital,
+        'Patrimonio administrativo debe permanecer inmutable tras anular abono'
+      );
+      const revCm = localStore
+        .getCashMovements()
+        .find((cm) => cm.category === 'PAYMENT_REVERSAL' && cm.referenceId === payCash.payment.id);
+      assert.equal(Boolean(revCm), true, 'Debe existir movimiento PAYMENT_REVERSAL');
+      assert.equal(revCm!.createdAt.endsWith('Z'), false, 'Timestamp de reverso no debe llevar sufijo Z sobre hora local');
+
+      const revertedInst1 = localStore
+        .getInstallments()
+        .find((i) => i.loanId === loanA.loan.id && i.installmentNumber === 1);
+      assert.equal(revertedInst1?.paidAmount, 0, 'Cuota 1 debe quedar en $0 pagado');
+      assert.equal(revertedInst1?.lastPaymentDate, undefined, 'Cuota 1 revertida debe limpiar lastPaymentDate');
+
+      // (b) Simular carrera de pullOnlyFromCloud con snapshot remoto atrasado (COMPLETED + cuota PAGADA)
+      await localStore.mergeCloudPortfolio({
+        office: null,
+        users: localStore.getUsers(),
+        routes: localStore.getRoutes(),
+        customers: localStore.getCustomers(),
+        loans: staleRemoteLoans,
+        installments: staleRemoteInstallments,
+        payments: staleRemotePayments,
+        renewals: [],
+        settlements: [],
+        cashMovements: localStore.getCashMovements().filter((cm) => cm.category !== 'PAYMENT_REVERSAL'),
+      });
+      const payAfterStaleMerge = localStore.getPayments().find((p) => p.id === payCash.payment.id);
+      const inst1AfterStaleMerge = localStore
+        .getInstallments()
+        .find((i) => i.loanId === loanA.loan.id && i.installmentNumber === 1);
+      const metricsAfterStaleMerge = localStore.getDailyRouteMetrics(revDay, revRouteId);
+      assert.equal(payAfterStaleMerge?.status, 'REVERSED', 'mergeCloudPortfolio JAMÁS debe resucitar pago REVERSED a COMPLETED');
+      assert.equal(inst1AfterStaleMerge?.paidAmount, 0, 'mergeCloudPortfolio JAMÁS debe resucitar cuota revertida localmente');
+      assert.equal(
+        metricsAfterStaleMerge.cashAvailableInHand,
+        -150000,
+        'Base debe mantenerse exactamente en -$150.000 tras merge con snapshot remoto atrasado'
+      );
+
+      // (c) Anular abono digital del día -> baja collectedDigitalToday en -$10.000 y deja Base física intacta
+      await localStore.reversePayment({
+        paymentId: payDigital.payment.id,
+        reason: 'Transferencia rechazada',
+        userRole: 'ADMIN',
+        userId: revAdminId,
+        todayStr: revDay,
+      });
+      const afterDigitalRev = localStore.getDailyRouteMetrics(revDay, revRouteId);
+      assert.equal(afterDigitalRev.collectedDigitalToday, 0, 'Anular abono Nequi de hoy debe bajar digital en -$10.000');
+      assert.equal(afterDigitalRev.cashAvailableInHand, -150000, 'Anular abono Nequi de hoy no debe alterar efectivo base');
+
+      // (d) Conflicto 23505/409 en lote de pagos -> debe reintentar con ignoreDuplicates:false y fallback UPDATE por idempotency_key
+      const prevClient = (supabaseSyncService as any).client;
+      const singleUpsertIgnoreFlags: boolean[] = [];
+      let patchedReversedByIdem = false;
+      (supabaseSyncService as any).client = {
+        from: (table: string) => ({
+          upsert: async (payload: any, opts?: any) => {
+            if (table === 'payments') {
+              if (Array.isArray(payload)) {
+                return { error: { code: '23505', message: 'duplicate key value violates unique constraint uq_payments_office_idempotency' } };
+              }
+              singleUpsertIgnoreFlags.push(Boolean(opts?.ignoreDuplicates));
+              return { error: { code: '23505', message: 'duplicate key value violates unique constraint uq_payments_office_idempotency' } };
+            }
+            return { error: null };
+          },
+          update: (vals: any) => ({
+            eq: () => ({
+              eq: async () => {
+                if (table === 'payments' && vals?.status === 'REVERSED') {
+                  patchedReversedByIdem = true;
+                }
+                return { error: null };
+              },
+            }),
+          }),
+        }),
+      };
+      try {
+        const pushRes = await origPush('off-rev-409', {
+          customers: [],
+          loans: [],
+          installments: [],
+          payments: [payAfterStaleMerge!],
+          renewals: [],
+          settlements: [],
+          cashMovements: [],
+        });
+        assert.equal(pushRes.ok, true, 'pushFullPortfolio debe tolerar 23505 sin perder reversos');
+        assert.equal(singleUpsertIgnoreFlags.includes(false), true, 'Reintento individual debe usar ignoreDuplicates:false');
+        assert.equal(patchedReversedByIdem, true, 'Pago REVERSED con 23505 debe propagar status=REVERSED vía UPDATE por idempotency_key');
+      } finally {
+        (supabaseSyncService as any).client = prevClient;
+      }
+
+      // (e) Bloqueo de reverso sobre jornada SETTLED
+      const paySettled = await localStore.recordPayment({
+        loanId: loanA.loan.id,
+        amountReceived: 10000,
+        paymentMethod: 'CASH',
+        collectorId: revColId,
+        todayStr: revDay,
+        idempotencyKey: 'idem-rev-settled-1',
+      });
+      await localStore.mergeCloudPortfolio({
+        office: null,
+        users: [],
+        routes: [],
+        customers: [],
+        loans: [],
+        installments: [],
+        payments: [],
+        renewals: [],
+        settlements: [
+          {
+            id: `set-locked-${revDay}`,
+            sessionId: `ses-locked-${revDay}`,
+            routeId: revRouteId,
+            collectorId: revColId,
+            date: revDay,
+            plenoCollection: 10000,
+            expectedCollection: 10000,
+            actualCollection: 10000,
+            pendingCollection: 0,
+            salidasCount: 0,
+            salidasCapitalPlaced: 0,
+            salidasRefinancedBalance: 0,
+            salidasNetCashDisbursed: 0,
+            newLoansCount: 0,
+            newLoansCapitalPlaced: 0,
+            renewalsCount: 0,
+            renewalsCapitalPlaced: 0,
+            actualCashDisbursedTotal: 0,
+            recoveredDelinquency: 0,
+            collectedCash: 10000,
+            collectedTransfers: 0,
+            cashHandedOver: 10000,
+            cashDifference: 0,
+            status: 'SETTLED',
+            settledAt: `${revDay}T22:00:00Z`,
+          },
+        ],
+        cashMovements: [],
+      });
+      let blockedOnSettled = false;
+      try {
+        await localStore.reversePayment({
+          paymentId: paySettled.payment.id,
+          reason: 'Intento tras cierre sellado',
+          userRole: 'ADMIN',
+          userId: revAdminId,
+          todayStr: revDay,
+        });
+      } catch {
+        blockedOnSettled = true;
+      }
+      assert.equal(blockedOnSettled, true, 'reversePayment debe rechazar anulaciones sobre jornadas SETTLED cerradas');
+
+      // (f) Auto-sanación en frío / merge cuando un cliente viejo ya había resucitado cuota-9 a PAGADA
+      //     mientras el pago ya figuraba REVERSED (caso exacto #00149: 90k pagados en cuotas vs 80k en pagos COMPLETED)
+      const nonMigCust = await localStore.createCustomer({
+        fullName: 'Cliente AutoSaneamiento 00149',
+        documentNumber: '1067600525',
+        phone: '3005559999',
+        address: 'Mayales',
+        neighborhood: 'Mayales',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: revDay,
+      });
+      const nonMigLoan = await localStore.createLoan({
+        customerId: nonMigCust.id,
+        principal: 200000,
+        interestRate: 0.2,
+        installmentCount: 24,
+        frequency: 'DAILY',
+        routeId: revRouteId,
+        collectorId: revColId,
+        todayStr: '2026-12-10',
+        isCardMigration: false,
+      });
+      const payKeep = await localStore.recordPayment({
+        loanId: nonMigLoan.loan.id,
+        amountReceived: 10000,
+        paymentMethod: 'CASH',
+        collectorId: revColId,
+        todayStr: '2026-12-11',
+        idempotencyKey: 'idem-heal-keep-1',
+      });
+      const payRev = await localStore.recordPayment({
+        loanId: nonMigLoan.loan.id,
+        amountReceived: 10000,
+        paymentMethod: 'CASH',
+        collectorId: revColId,
+        todayStr: '2026-12-27',
+        idempotencyKey: 'idem-heal-rev-2',
+      });
+      const baseWithTwoPaid = localStore.getDailyRouteMetrics('2026-12-27', revRouteId).cashAvailableInHand;
+      // Simular estado corrupto en nube/caché: payRev = REVERSED, pero cuota #2 sigue PAGADA ($10k)
+      const corruptedPayments = localStore.getPayments().map((p) =>
+        p.id === payRev.payment.id ? { ...p, status: 'REVERSED' as const } : p
+      );
+      await localStore.mergeCloudPortfolio({
+        office: null,
+        users: localStore.getUsers(),
+        routes: localStore.getRoutes(),
+        customers: localStore.getCustomers(),
+        loans: localStore.getLoans(),
+        installments: localStore.getInstallments(), // cuota #1=$10k, cuota #2=$10k (exceso $10k)
+        payments: corruptedPayments,
+        renewals: [],
+        settlements: localStore.getSettlements(),
+        cashMovements: localStore.getCashMovements(),
+      });
+      const healedInst2 = localStore
+        .getInstallments()
+        .find((i) => i.loanId === nonMigLoan.loan.id && i.installmentNumber === 2);
+      const baseAfterHeal = localStore.getDailyRouteMetrics('2026-12-27', revRouteId).cashAvailableInHand;
+      assert.equal(healedInst2?.paidAmount, 0, 'Auto-sanación debe revertir cuota #2 excedente a $0 cuando payRev=REVERSED');
+      assert.equal(
+        baseAfterHeal,
+        baseWithTwoPaid - 10000,
+        'Base debe bajar exactamente -$10.000 tras auto-sanar la cuota excedente del pago anulado'
+      );
+      assert.equal(payKeep.payment.status, 'COMPLETED', 'Pago legítimo no anulado debe quedar intacto');
+    }
+
+    console.log('PASS cloud-sync-safety.test.ts (103/103 assertions)');
   } finally {
     restoreMocks();
   }

@@ -132,6 +132,44 @@ public class ReversePaymentUseCase {
             } else { throw new IllegalStateException("No existe la cuota original del pago; requiere revisión."); }
         }
 
+        // Respaldo determinista para pagos sincronizados sin filas en payment_allocation:
+        // revertir sobre las últimas cuotas pagadas del crédito (paridad con Móvil).
+        if (allocations.isEmpty() && payment.getAmount() != null && payment.getAmount().compareTo(BigDecimal.ZERO) > 0) {
+            List<InstallmentEntity> loanInstallmentsDesc = installmentRepository
+                    .findByLoanIdOrderByInstallmentNumberAsc(loan.getId()).stream()
+                    .filter(i -> i.getPaidAmount() != null && i.getPaidAmount().compareTo(BigDecimal.ZERO) > 0)
+                    .sorted(java.util.Comparator.comparingInt(InstallmentEntity::getInstallmentNumber).reversed())
+                    .toList();
+            BigDecimal totalPaidAvailable = loanInstallmentsDesc.stream()
+                    .map(InstallmentEntity::getPaidAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (totalPaidAvailable.compareTo(payment.getAmount()) < 0) {
+                throw new IllegalStateException("Las cuotas pagadas del crédito no concilian con el monto del pago; requiere revisión.");
+            }
+            BigDecimal remainingToRevert = payment.getAmount();
+            for (InstallmentEntity inst : loanInstallmentsDesc) {
+                if (remainingToRevert.compareTo(BigDecimal.ZERO) <= 0) break;
+                BigDecimal currentPaid = inst.getPaidAmount();
+                BigDecimal revertHere = currentPaid.min(remainingToRevert);
+                BigDecimal newPaid = currentPaid.subtract(revertHere);
+                inst.setPaidAmount(newPaid);
+                if (newPaid.compareTo(BigDecimal.ZERO) == 0) {
+                    if (inst.getDueDate() != null && inst.getDueDate().compareTo(todayStr) < 0) {
+                        inst.setStatus("VENCIDA");
+                    } else {
+                        inst.setStatus("PENDIENTE");
+                    }
+                } else if (newPaid.compareTo(inst.getAmount()) < 0) {
+                    inst.setStatus("PARCIAL");
+                } else {
+                    inst.setStatus("PAGADA");
+                }
+                installmentRepository.save(inst);
+                remainingToRevert = remainingToRevert.subtract(revertHere);
+                restoredCount++;
+            }
+        }
+
         // Original allocations remain immutable evidence of the applied payment.
 
         // Recalcular saldo del préstamo y reabrir si estaba FINALIZADO/PAGADO

@@ -1146,6 +1146,50 @@ public class DesktopCloudSyncService {
             }
             customerRepository.flush();
 
+            // Precalcular reversos nuevos desde la nube y reversos locales aún pendientes de subir
+            // para proteger créditos reabiertos y cuotas revertidas durante el PULL-antes-de-PUSH.
+            Set<String> newlyReversedLoanIds = new HashSet<>();
+            Map<String, String> remotePaymentStatusById = new HashMap<>();
+            Map<String, String> remotePaymentStatusByIdem = new HashMap<>();
+            for (JsonNode p : remotePayments) {
+                String pid = p.path("id").asText("");
+                String plid = p.path("loan_id").asText("");
+                String rst = p.path("status").asText("COMPLETED");
+                String idemKey = p.path("idempotency_key").asText("").isBlank() ? pid : p.path("idempotency_key").asText();
+                if (!pid.isBlank()) remotePaymentStatusById.put(pid, rst);
+                if (!idemKey.isBlank()) remotePaymentStatusByIdem.put(idemKey, rst);
+                if (!"REVERSED".equalsIgnoreCase(rst) && !"ANNULLED".equalsIgnoreCase(rst)) continue;
+                if (pid.isBlank() || plid.isBlank()) continue;
+                Optional<PaymentEntity> localPay = paymentRepository.findById(pid)
+                        .or(() -> paymentRepository.findByIdempotencyKey(idemKey));
+                if (localPay.isPresent()
+                        && !"ANULADO".equalsIgnoreCase(localPay.get().getStatus())
+                        && !"REVERSED".equalsIgnoreCase(localPay.get().getStatus())) {
+                    newlyReversedLoanIds.add(plid);
+                }
+            }
+            Set<String> locallyReversedLoanIds = new HashSet<>();
+            if (!resetLocalOperationalData) {
+                for (PaymentEntity lp : paymentRepository.findAll()) {
+                    if (!"ANULADO".equalsIgnoreCase(lp.getStatus())
+                            && !"REVERSED".equalsIgnoreCase(lp.getStatus())
+                            && !"REVERTIDO".equalsIgnoreCase(lp.getStatus())) {
+                        continue;
+                    }
+                    String idemKey = lp.getIdempotencyKey() != null && !lp.getIdempotencyKey().isBlank()
+                            ? lp.getIdempotencyKey() : lp.getId();
+                    String remoteSt = remotePaymentStatusById.getOrDefault(
+                            lp.getId(),
+                            remotePaymentStatusByIdem.getOrDefault(idemKey, "COMPLETED")
+                    );
+                    if (!"REVERSED".equalsIgnoreCase(remoteSt) && !"ANNULLED".equalsIgnoreCase(remoteSt)) {
+                        if (lp.getLoanId() != null && !lp.getLoanId().isBlank()) {
+                            locallyReversedLoanIds.add(lp.getLoanId());
+                        }
+                    }
+                }
+            }
+
             // 4. Préstamos (primero originales sin previous_loan_id, luego renovaciones para respetar FK)
             Set<String> pendingPrunedLoans = getPendingPrunedLoanIds();
             Set<String> loansWithCompletedPayments = new HashSet<>();
@@ -1242,9 +1286,16 @@ public class DesktopCloudSyncService {
                         loan.setStartDate(remoteStartDate);
                     }
                 }
-                // Fusión segura: no degradar localmente un crédito ya cerrado/anulado/renovado a ACTIVO por un remote viejo
+                // Fusión segura: no degradar localmente un crédito ya cerrado/anulado/renovado a ACTIVO por un remote viejo,
+                // pero sí permitir reapertura cuando proviene de una anulación de pago local o remota nueva.
                 if (renewedPreviousLoanIds.contains(lid)) {
                     loan.setStatus("RENOVADO");
+                } else if (locallyReversedLoanIds.contains(lid)
+                        && "ACTIVO".equalsIgnoreCase(loan.getStatus())
+                        && isTerminalLoanStatus(remoteStatus)) {
+                    // Preservar reapertura local pendiente de subir tras anular el último abono
+                } else if (newlyReversedLoanIds.contains(lid) && !isTerminalLoanStatus(remoteStatus)) {
+                    loan.setStatus(remoteStatus);
                 } else if (resetLocalOperationalData || !isTerminalLoanStatus(loan.getStatus()) || isTerminalLoanStatus(remoteStatus)) {
                     loan.setStatus(remoteStatus);
                 }
@@ -1252,21 +1303,8 @@ public class DesktopCloudSyncService {
             }
             loanRepository.flush();
 
-            // 5. Cuotas (fusión monotónica segura salvo cuando se propaga un reverso NUEVO desde la nube)
-            Set<String> newlyReversedLoanIds = new HashSet<>();
-            for (JsonNode p : remotePayments) {
-                if (!"REVERSED".equalsIgnoreCase(p.path("status").asText(""))) continue;
-                String pid = p.path("id").asText("");
-                String plid = p.path("loan_id").asText("");
-                if (pid.isBlank() || plid.isBlank()) continue;
-                String idemKey = p.path("idempotency_key").asText("").isBlank() ? pid : p.path("idempotency_key").asText();
-                Optional<PaymentEntity> localPay = paymentRepository.findById(pid)
-                        .or(() -> paymentRepository.findByIdempotencyKey(idemKey));
-                if (localPay.isPresent() && !"ANULADO".equalsIgnoreCase(localPay.get().getStatus())) {
-                    newlyReversedLoanIds.add(plid);
-                }
-            }
-
+            // 5. Cuotas (fusión monotónica segura salvo cuando se propaga un reverso NUEVO desde la nube,
+            // y protegiendo cuotas revertidas localmente antes de que el push confirme el reverso en Supabase)
             Set<String> validInstIds = new HashSet<>();
             Map<String, Set<String>> remoteInstIdsByLoan = new HashMap<>();
             for (JsonNode i : remoteInstallments) {
@@ -1316,7 +1354,9 @@ public class DesktopCloudSyncService {
                         // Propagar siempre fechas reprogramadas (Spec 025)
                         inst.setDueDate(remoteDueDate);
                         BigDecimal localPaid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
-                        if (newlyReversedLoanIds.contains(lid) || remotePaid.compareTo(localPaid) >= 0) {
+                        if (locallyReversedLoanIds.contains(lid)) {
+                            // Proteger cuotas revertidas localmente hasta que el push confirme el reverso en Supabase
+                        } else if (newlyReversedLoanIds.contains(lid) || remotePaid.compareTo(localPaid) >= 0) {
                             inst.setAmount(remoteAmt);
                             inst.setPaidAmount(remotePaid);
                             inst.setStatus(remoteInstStatus);
@@ -2112,12 +2152,23 @@ public class DesktopCloudSyncService {
             registryClient.upsertRowsBatch(url, key, "payments", payRows, false);
         } catch (Exception payBatchEx) {
             if (payBatchEx.getMessage() != null && payBatchEx.getMessage().contains("(409)")) {
-                LOG.warn("Conflicto 409 en lote de pagos (probable pago LAN duplicado); aplicando upsert individual tolerante.");
+                LOG.warn("Conflicto 409 en lote de pagos (probable pago LAN duplicado); aplicando upsert individual con merge real.");
                 for (ObjectNode row : payRows) {
                     try {
-                        registryClient.upsertRowsBatch(url, key, "payments", List.of(row), true);
+                        registryClient.upsertRowsBatch(url, key, "payments", List.of(row), false);
                     } catch (Exception rowEx) {
-                        LOG.warn("Pago omitido por conflicto remoto ({}): {}", row.path("id").asText(), rowEx.getMessage());
+                        boolean isReversed = "REVERSED".equalsIgnoreCase(row.path("status").asText(""));
+                        if (isReversed && rowEx.getMessage() != null && rowEx.getMessage().contains("(409)")) {
+                            try {
+                                registryClient.patchPaymentStatusByIdempotencyKey(
+                                        url, key, officeId, row.path("idempotency_key").asText(""), "REVERSED"
+                                );
+                            } catch (Exception patchEx) {
+                                LOG.warn("No se pudo propagar reverso por idempotency_key ({}): {}", row.path("id").asText(), patchEx.getMessage());
+                            }
+                        } else {
+                            LOG.warn("Pago omitido por conflicto remoto ({}): {}", row.path("id").asText(), rowEx.getMessage());
+                        }
                     }
                 }
             } else {
@@ -2884,15 +2935,18 @@ public class DesktopCloudSyncService {
     }
 
     /**
-     * Reconcilia determinísticamente en orden FIFO (installment_number ASC) cualquier crédito
-     * no anulado ni renovado cuyas cuotas hayan retrocedido por debajo de la suma de sus pagos
-     * completados (APLICADO / REGISTRADO). Nunca reduce cuotas migradas con abonos previos.
+     * Reconcilia determinísticamente cualquier crédito no anulado ni renovado contra sus pagos reales:
+     * 1. Déficit (SUM(paid_amount) < SUM(pagos APLICADO/REGISTRADO)): aplica en orden FIFO (installment_number ASC).
+     * 2. Exceso en créditos NO migrados con pagos ANULADO/REVERSED (SUM(paid_amount) > SUM(pagos completados)):
+     *    revierte el excedente desde las últimas cuotas pagadas (installment_number DESC) para auto-sanar
+     *    cuotas resucitadas por clientes atrasados y garantizar paridad exacta en Base y Cartera.
      */
     private void reconcileInstallmentsWithCompletedPayments(Set<String> candidateLoanIds, Set<String> renewedPreviousLoanIds) {
         if (candidateLoanIds == null || candidateLoanIds.isEmpty()) {
             return;
         }
         Map<String, BigDecimal> completedPaymentsByLoan = new HashMap<>();
+        Set<String> loansWithReversedPayments = new HashSet<>();
         for (PaymentEntity p : paymentRepository.findAll()) {
             String lid = p.getLoanId();
             if (lid == null || !candidateLoanIds.contains(lid)) continue;
@@ -2902,14 +2956,18 @@ public class DesktopCloudSyncService {
                 if (amt.signum() > 0) {
                     completedPaymentsByLoan.merge(lid, amt, BigDecimal::add);
                 }
+            } else if ("ANULADO".equals(st) || "REVERSED".equals(st) || "REVERTIDO".equals(st) || "ANNULLED".equals(st)) {
+                loansWithReversedPayments.add(lid);
             }
         }
-        if (completedPaymentsByLoan.isEmpty()) {
+        Set<String> loansToCheck = new LinkedHashSet<>(completedPaymentsByLoan.keySet());
+        loansToCheck.addAll(loansWithReversedPayments);
+        if (loansToCheck.isEmpty()) {
             return;
         }
+        String todayStr = LocalDate.now(BOGOTA_ZONE).toString();
         boolean anyRepaired = false;
-        for (Map.Entry<String, BigDecimal> entry : completedPaymentsByLoan.entrySet()) {
-            String lid = entry.getKey();
+        for (String lid : loansToCheck) {
             if (renewedPreviousLoanIds != null && renewedPreviousLoanIds.contains(lid)) continue;
             Optional<LoanEntity> optLoan = loanRepository.findById(lid);
             if (optLoan.isEmpty()) continue;
@@ -2929,37 +2987,73 @@ public class DesktopCloudSyncService {
                     paidSum = paidSum.add(inst.getPaidAmount());
                 }
             }
-            BigDecimal deficit = entry.getValue().subtract(paidSum);
-            if (deficit.compareTo(new BigDecimal("0.01")) <= 0) {
+            BigDecimal completedSum = completedPaymentsByLoan.getOrDefault(lid, BigDecimal.ZERO);
+            BigDecimal deficit = completedSum.subtract(paidSum);
+            if (deficit.compareTo(new BigDecimal("0.01")) > 0) {
+                BigDecimal appliedTotal = BigDecimal.ZERO;
+                for (InstallmentEntity inst : insts) {
+                    if (deficit.signum() <= 0) break;
+                    BigDecimal amt = inst.getAmount() != null ? inst.getAmount() : BigDecimal.ZERO;
+                    BigDecimal paid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
+                    BigDecimal pending = amt.subtract(paid);
+                    if (pending.signum() <= 0) continue;
+
+                    BigDecimal apply = deficit.min(pending);
+                    BigDecimal newPaid = paid.add(apply);
+                    BigDecimal newPending = amt.subtract(newPaid);
+                    inst.setPaidAmount(newPaid);
+                    inst.setStatus(newPending.signum() <= 0 ? "PAGADA" : "PARCIAL");
+                    installmentRepository.save(inst);
+                    deficit = deficit.subtract(apply);
+                    appliedTotal = appliedTotal.add(apply);
+                }
+
+                if (appliedTotal.signum() > 0) {
+                    anyRepaired = true;
+                    boolean allPaid = insts.stream().allMatch(i -> i.getPendingAmount().signum() <= 0);
+                    if (allPaid && !"PAGADO".equals(loanStatus)) {
+                        loan.setStatus("PAGADO");
+                        loanRepository.save(loan);
+                    }
+                    LOG.warn("Reconciliadas cuotas desfasadas en crédito {} (+{} aplicado desde pagos completados)", lid, appliedTotal);
+                }
                 continue;
             }
 
-            BigDecimal appliedTotal = BigDecimal.ZERO;
-            for (InstallmentEntity inst : insts) {
-                if (deficit.signum() <= 0) break;
-                BigDecimal amt = inst.getAmount() != null ? inst.getAmount() : BigDecimal.ZERO;
-                BigDecimal paid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
-                BigDecimal pending = amt.subtract(paid);
-                if (pending.signum() <= 0) continue;
+            BigDecimal excess = paidSum.subtract(completedSum);
+            boolean isMigrated = "MIGRACION".equalsIgnoreCase(loan.getOperationType());
+            if (excess.compareTo(new BigDecimal("0.01")) > 0 && !isMigrated && loansWithReversedPayments.contains(lid)) {
+                BigDecimal revertedTotal = BigDecimal.ZERO;
+                for (int idx = insts.size() - 1; idx >= 0 && excess.signum() > 0; idx--) {
+                    InstallmentEntity inst = insts.get(idx);
+                    BigDecimal amt = inst.getAmount() != null ? inst.getAmount() : BigDecimal.ZERO;
+                    BigDecimal paid = inst.getPaidAmount() != null ? inst.getPaidAmount() : BigDecimal.ZERO;
+                    if (paid.signum() <= 0) continue;
 
-                BigDecimal apply = deficit.min(pending);
-                BigDecimal newPaid = paid.add(apply);
-                BigDecimal newPending = amt.subtract(newPaid);
-                inst.setPaidAmount(newPaid);
-                inst.setStatus(newPending.signum() <= 0 ? "PAGADA" : "PARCIAL");
-                installmentRepository.save(inst);
-                deficit = deficit.subtract(apply);
-                appliedTotal = appliedTotal.add(apply);
-            }
-
-            if (appliedTotal.signum() > 0) {
-                anyRepaired = true;
-                boolean allPaid = insts.stream().allMatch(i -> i.getPendingAmount().signum() <= 0);
-                if (allPaid && !"PAGADO".equals(loanStatus)) {
-                    loan.setStatus("PAGADO");
-                    loanRepository.save(loan);
+                    BigDecimal revert = excess.min(paid);
+                    BigDecimal newPaid = paid.subtract(revert).max(BigDecimal.ZERO);
+                    BigDecimal newPending = amt.subtract(newPaid).max(BigDecimal.ZERO);
+                    inst.setPaidAmount(newPaid);
+                    if (newPaid.signum() <= 0) {
+                        inst.setStatus(inst.getDueDate() != null && inst.getDueDate().compareTo(todayStr) < 0 ? "VENCIDA" : "PENDIENTE");
+                    } else if (newPending.signum() > 0) {
+                        inst.setStatus("PARCIAL");
+                    } else {
+                        inst.setStatus("PAGADA");
+                    }
+                    installmentRepository.save(inst);
+                    excess = excess.subtract(revert);
+                    revertedTotal = revertedTotal.add(revert);
                 }
-                LOG.warn("Reconciliadas cuotas desfasadas en crédito {} (+{} aplicado desde pagos completados)", lid, appliedTotal);
+                if (revertedTotal.signum() > 0) {
+                    anyRepaired = true;
+                    boolean hasPending = insts.stream().anyMatch(i -> i.getPendingAmount().signum() > 0);
+                    if (hasPending && ("PAGADO".equals(loanStatus) || "FINALIZADO".equals(loanStatus) || "COMPLETADO".equals(loanStatus) || "PAID".equals(loanStatus))) {
+                        loan.setStatus("ACTIVO");
+                        loanRepository.save(loan);
+                    }
+                    LOG.warn("Auto-sanadas cuotas excedentes por abono anulado en crédito {} (-{} revertido)", lid, revertedTotal);
+                }
             }
         }
         if (anyRepaired) {

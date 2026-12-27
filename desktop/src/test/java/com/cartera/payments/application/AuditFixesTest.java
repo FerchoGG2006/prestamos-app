@@ -84,6 +84,9 @@ class AuditFixesTest {
     private InstallmentRepository installmentRepository;
 
     @Autowired
+    private com.cartera.infrastructure.persistence.repository.PaymentAllocationRepository paymentAllocationRepository;
+
+    @Autowired
     private CashMovementRepository cashMovementRepository;
 
     @Autowired
@@ -440,5 +443,65 @@ class AuditFixesTest {
         // REGLA CRÍTICA: NO debe haberse registrado ningún egreso en la caja de hoy
         long finalCashMovements = cashMovementRepository.count();
         assertEquals(initialCashMovements, finalCashMovements, "La migración de saldo inicial no debe generar movimientos en la caja de hoy");
+    }
+
+    @Test
+    void testReversePaymentRestoresInstallmentAndCashBaseEvenWithoutAllocations() {
+        String doc = "88" + UUID.randomUUID().toString().replaceAll("[^0-9]", "").substring(0, 6);
+        CustomerEntity customer = createCustomerUseCase.execute(new CreateCustomerUseCase.CreateCustomerCommand(
+                "Cliente Reverso Sin Alloc",
+                doc,
+                "3002223344",
+                null,
+                "Calle 5 #10-20",
+                "Centro",
+                "Valledupar",
+                "Comerciante",
+                "Tienda",
+                null,
+                "route-norte",
+                "usr-col-1",
+                "usr-admin-1"
+        ));
+
+        LoanEntity loan = createLoanUseCase.execute(new CreateLoanUseCase.CreateLoanCommand(
+                customer.getId(),
+                "route-norte",
+                "usr-col-1",
+                new BigDecimal("100000"),
+                new BigDecimal("0.20"),
+                new BigDecimal("120000"),
+                12,
+                "DIARIO",
+                LocalDate.now(),
+                "usr-admin-1",
+                BigDecimal.ZERO
+        ));
+
+        BigDecimal baseBeforePay = todayCollectionsService.getDailyMetricsForRoute(LocalDate.now(), "route-norte").cashBalance();
+
+        var payRes = recordPaymentUseCase.execute(new RecordPaymentUseCase.RecordPaymentCommand(
+                loan.getId(),
+                new BigDecimal("10000"),
+                "EFECTIVO",
+                "usr-col-1",
+                LocalDate.now(),
+                "idem-rev-fallback-" + UUID.randomUUID()
+        ));
+        BigDecimal baseAfterPay = todayCollectionsService.getDailyMetricsForRoute(LocalDate.now(), "route-norte").cashBalance();
+        assertEquals(0, baseBeforePay.add(new BigDecimal("10000")).compareTo(baseAfterPay),
+                "La Base en caja debe subir exactamente +$10.000 tras el cobro");
+
+        // Simular pago sincronizado sin filas en payment_allocation
+        paymentAllocationRepository.deleteAll(paymentAllocationRepository.findByPaymentId(payRes.paymentId()));
+        paymentAllocationRepository.flush();
+
+        var revRes = reversePaymentUseCase.execute(payRes.paymentId(), "Error en cuota sincronizada");
+        assertEquals(1, revRes.installmentsRestored(), "Debe restaurar la cuota pagada mediante respaldo determinista");
+        assertEquals(0, new BigDecimal("120000").compareTo(revRes.updatedLoanBalance()), "El saldo del crédito debe volver a $120.000");
+
+        BigDecimal baseAfterRev = todayCollectionsService.getDailyMetricsForRoute(LocalDate.now(), "route-norte").cashBalance();
+        assertEquals(0, baseBeforePay.compareTo(baseAfterRev),
+                "La Base en caja debe reversar exactamente -$10.000 al anular el abono");
     }
 }

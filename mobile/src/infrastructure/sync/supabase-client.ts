@@ -774,11 +774,26 @@ class SupabaseSyncService {
             const msg = String(error.message || error.code || '');
             if (msg.includes('23505') || msg.includes('idempotency') || msg.includes('409')) {
               for (const row of chunk) {
+                // Reintentar upsert individual con merge real (ignoreDuplicates: false) para que
+                // las actualizaciones de estado REVERSED / ANNULLED nunca se descarten por un 409 de otra fila del lote.
                 const { error: rowErr } = await this.client
                   .from('payments')
-                  .upsert(row, { onConflict: 'id', ignoreDuplicates: true });
+                  .upsert(row, { onConflict: 'id', ignoreDuplicates: false });
                 if (rowErr) {
-                  console.warn('[SupabaseSyncService] Pago omitido por idempotencia:', row.id, rowErr.message);
+                  const rowMsg = String(rowErr.message || rowErr.code || '');
+                  const isReversedRow = row.status === 'REVERSED' || row.status === 'ANNULLED';
+                  if (isReversedRow && (rowMsg.includes('23505') || rowMsg.includes('idempotency') || rowMsg.includes('409'))) {
+                    const { error: patchByIdemErr } = await this.client
+                      .from('payments')
+                      .update({ status: row.status, notes: row.notes })
+                      .eq('office_id', officeId)
+                      .eq('idempotency_key', row.idempotency_key);
+                    if (patchByIdemErr) {
+                      console.warn('[SupabaseSyncService] Error propagando reverso por idempotency_key:', row.id, patchByIdemErr.message);
+                    }
+                  } else {
+                    console.warn('[SupabaseSyncService] Pago omitido por idempotencia:', row.id, rowErr.message);
+                  }
                 }
               }
             } else {

@@ -1859,17 +1859,34 @@ class LocalStore {
 
     const isTerminalLoanStatus = (status?: string): boolean =>
       status === 'PAID' || status === 'RENEWED' || status === 'CANCELLED';
+    const isReversedPaymentStatus = (status?: string): boolean =>
+      status === 'REVERSED' || status === 'ANNULLED';
 
     const localPaymentStatusById = new Map<string, string>();
     for (const lp of this.payments) {
       localPaymentStatusById.set(lp.id, lp.status);
     }
+    const remotePaymentStatusById = new Map<string, string>();
+    for (const rp of remote.payments) {
+      remotePaymentStatusById.set(rp.id, rp.status);
+    }
     const newlyReversedLoanIds = new Set<string>();
     for (const rp of remote.payments) {
-      if (rp.status === 'REVERSED') {
+      if (isReversedPaymentStatus(rp.status)) {
         const prevStatus = localPaymentStatusById.get(rp.id);
-        if (prevStatus && prevStatus !== 'REVERSED') {
+        if (prevStatus && !isReversedPaymentStatus(prevStatus)) {
           newlyReversedLoanIds.add(rp.loanId);
+        }
+      }
+    }
+    // Proteger anulaciones ejecutadas localmente que aún no se han confirmado en Supabase
+    // contra carreras de pullOnlyFromCloud / caché remota atrasada.
+    const locallyReversedLoanIds = new Set<string>();
+    for (const lp of this.payments) {
+      if (isReversedPaymentStatus(lp.status)) {
+        const remoteSt = remotePaymentStatusById.get(lp.id);
+        if (!isReversedPaymentStatus(remoteSt)) {
+          locallyReversedLoanIds.add(lp.loanId);
         }
       }
     }
@@ -1905,9 +1922,22 @@ class LocalStore {
       for (const localLoan of this.loans) loanMap.set(localLoan.id, localLoan);
       for (const remoteLoan of remote.loans) {
         const localLoan = loanMap.get(remoteLoan.id);
-        if (localLoan && isTerminalLoanStatus(localLoan.status) && !isTerminalLoanStatus(remoteLoan.status)) {
+        if (
+          localLoan &&
+          isTerminalLoanStatus(localLoan.status) &&
+          !isTerminalLoanStatus(remoteLoan.status) &&
+          !newlyReversedLoanIds.has(remoteLoan.id)
+        ) {
           // Proteger estado terminal local (ej. renovado/pagado/anulado recientemente)
           loanMap.set(remoteLoan.id, { ...remoteLoan, status: localLoan.status });
+        } else if (
+          localLoan &&
+          locallyReversedLoanIds.has(remoteLoan.id) &&
+          localLoan.status === 'ACTIVE' &&
+          remoteLoan.status === 'PAID'
+        ) {
+          // Proteger reapertura local de crédito tras anular su último abono antes de confirmar push
+          loanMap.set(remoteLoan.id, localLoan);
         } else if (localLoan && this.pendingPrunedLoanIds.includes(remoteLoan.id)) {
           // Proteger edición local pendiente de poda en el servidor contra caché remota previa
           loanMap.set(remoteLoan.id, localLoan);
@@ -1933,6 +1963,10 @@ class LocalStore {
           continue;
         }
         const localInst = instMap.get(remoteInst.id);
+        if (localInst && locallyReversedLoanIds.has(remoteInst.loanId)) {
+          // Proteger cuotas revertidas localmente hasta que el reverso se confirme en Supabase
+          continue;
+        }
         if (
           localInst &&
           !newlyReversedLoanIds.has(remoteInst.loanId) &&
@@ -1971,7 +2005,24 @@ class LocalStore {
       }
       this.installments = Array.from(instMap.values());
     }
-    if (remote.payments.length > 0) this.payments = mergeById(this.payments, remote.payments);
+    if (remote.payments.length > 0) {
+      const payMap = new Map<string, Payment>();
+      for (const lp of this.payments) payMap.set(lp.id, lp);
+      for (const rp of remote.payments) {
+        const lp = payMap.get(rp.id);
+        if (lp && isReversedPaymentStatus(lp.status) && !isReversedPaymentStatus(rp.status)) {
+          // Estado terminal REVERSED/ANNULLED local jamás puede retroceder a COMPLETED por caché remota atrasada
+          payMap.set(rp.id, {
+            ...rp,
+            status: lp.status,
+            notes: lp.notes || rp.notes,
+          });
+        } else {
+          payMap.set(rp.id, rp);
+        }
+      }
+      this.payments = Array.from(payMap.values());
+    }
     if (remote.renewals.length > 0) this.renewals = mergeById(this.renewals, remote.renewals);
     const remoteSettlementIds = new Set(remote.settlements.map((s) => s.id));
     if (remote.settlements.length > 0) {
@@ -2115,24 +2166,35 @@ class LocalStore {
   }
 
   /**
-   * Reconcilia determinísticamente en orden FIFO (installmentNumber ASC) cualquier crédito
-   * no anulado ni renovado cuyas cuotas tengan SUM(paidAmount) < SUM(pagos COMPLETED).
-   * Impide que un dispositivo con caché atrasada borre amortización y rompa la paridad
-   * entre Base en Caja, Cartera en Calle y Patrimonio Administrativo.
+   * Reconcilia determinísticamente cualquier crédito no anulado ni renovado contra sus pagos reales:
+   * 1. Déficit (SUM(paidAmount) < SUM(pagos COMPLETED)): aplica en orden FIFO (installmentNumber ASC)
+   *    para impedir que una caché atrasada borre amortización.
+   * 2. Exceso en créditos NO migrados con pagos REVERSED/ANNULLED (SUM(paidAmount) > SUM(pagos COMPLETED)):
+   *    revierte el excedente desde las últimas cuotas pagadas (installmentNumber DESC) para auto-sanar
+   *    cuotas resucitadas por clientes viejos y garantizar paridad exacta en Base en oficina.
    */
   private reconcileInstallmentsWithCompletedPayments(): boolean {
     const completedByLoan = new Map<string, number>();
+    const loansWithReversedPayments = new Set<string>();
     for (const p of this.payments) {
-      if (p.status === 'COMPLETED' && p.loanId && (p.amountReceived || 0) > 0) {
+      if (!p.loanId) continue;
+      if (p.status === 'COMPLETED' && (p.amountReceived || 0) > 0) {
         completedByLoan.set(p.loanId, (completedByLoan.get(p.loanId) || 0) + Math.round(p.amountReceived));
+      } else if (p.status === 'REVERSED' || p.status === 'ANNULLED') {
+        loansWithReversedPayments.add(p.loanId);
       }
     }
-    if (completedByLoan.size === 0) return false;
+    const candidateLoanIds = new Set<string>([
+      ...completedByLoan.keys(),
+      ...loansWithReversedPayments,
+    ]);
+    if (candidateLoanIds.size === 0) return false;
 
     const renewedPrevIds = new Set(this.renewals.map((r) => r.previousLoanId).filter(Boolean));
+    const todayStr = this.activeSession?.date || getLocalTodayStr();
     let anyChanged = false;
 
-    for (const [loanId, completedSum] of completedByLoan.entries()) {
+    for (const loanId of candidateLoanIds) {
       if (renewedPrevIds.has(loanId)) continue;
       const loan = this.loans.find((l) => l.id === loanId);
       if (!loan || loan.status === 'CANCELLED' || loan.status === 'RENEWED') continue;
@@ -2142,38 +2204,87 @@ class LocalStore {
         .sort((a, b) => a.installmentNumber - b.installmentNumber);
       if (loanInsts.length === 0) continue;
 
+      const completedSum = completedByLoan.get(loanId) || 0;
       const currentPaidSum = loanInsts.reduce((sum, i) => sum + Math.round(i.paidAmount || 0), 0);
       let deficit = Math.round(completedSum - currentPaidSum);
-      if (deficit <= 0) continue;
 
-      const updatedById = new Map<string, Installment>();
-      for (const inst of loanInsts) {
-        if (deficit <= 0) break;
-        const expected = Math.round(inst.expectedAmount || 0);
-        const paid = Math.round(inst.paidAmount || 0);
-        const pending = Math.max(0, expected - paid);
-        if (pending <= 0) continue;
+      if (deficit > 0) {
+        const updatedById = new Map<string, Installment>();
+        for (const inst of loanInsts) {
+          if (deficit <= 0) break;
+          const expected = Math.round(inst.expectedAmount || 0);
+          const paid = Math.round(inst.paidAmount || 0);
+          const pending = Math.max(0, expected - paid);
+          if (pending <= 0) continue;
 
-        const apply = Math.min(deficit, pending);
-        const newPaid = paid + apply;
-        const newPending = Math.max(0, expected - newPaid);
-        updatedById.set(inst.id, {
-          ...inst,
-          paidAmount: newPaid,
-          pendingAmount: newPending,
-          status: newPending <= 0 ? 'PAGADA' : 'PARCIAL',
-        });
-        deficit -= apply;
+          const apply = Math.min(deficit, pending);
+          const newPaid = paid + apply;
+          const newPending = Math.max(0, expected - newPaid);
+          updatedById.set(inst.id, {
+            ...inst,
+            paidAmount: newPaid,
+            pendingAmount: newPending,
+            status: newPending <= 0 ? 'PAGADA' : 'PARCIAL',
+          });
+          deficit -= apply;
+        }
+
+        if (updatedById.size > 0) {
+          anyChanged = true;
+          this.installments = this.installments.map((inst) => updatedById.get(inst.id) || inst);
+          const allPaid = this.installments
+            .filter((i) => i.loanId === loanId)
+            .every((i) => (i.pendingAmount || 0) <= 0);
+          if (allPaid && loan.status !== 'PAID') {
+            this.loans = this.loans.map((l) => (l.id === loanId ? { ...l, status: 'PAID' } : l));
+          }
+        }
+        continue;
       }
 
-      if (updatedById.size > 0) {
-        anyChanged = true;
-        this.installments = this.installments.map((inst) => updatedById.get(inst.id) || inst);
-        const allPaid = this.installments
-          .filter((i) => i.loanId === loanId)
-          .every((i) => (i.pendingAmount || 0) <= 0);
-        if (allPaid && loan.status !== 'PAID') {
-          this.loans = this.loans.map((l) => (l.id === loanId ? { ...l, status: 'PAID' } : l));
+      const isMigrated = Boolean(
+        loan.notes?.startsWith('Migrado de cartulina física') ||
+          loan.notes?.startsWith('Migrado de cartulina fisica')
+      );
+      let excess = Math.round(currentPaidSum - completedSum);
+      if (excess > 0 && !isMigrated && loansWithReversedPayments.has(loanId)) {
+        const updatedById = new Map<string, Installment>();
+        for (let idx = loanInsts.length - 1; idx >= 0 && excess > 0; idx--) {
+          const inst = loanInsts[idx];
+          const expected = Math.round(inst.expectedAmount || 0);
+          const paid = Math.round(inst.paidAmount || 0);
+          if (paid <= 0) continue;
+
+          const revert = Math.min(excess, paid);
+          const newPaid = Math.max(0, paid - revert);
+          const newPending = Math.min(expected, Math.max(0, expected - newPaid));
+          const newStatus =
+            newPaid <= 0
+              ? inst.dueDate < todayStr
+                ? 'VENCIDA'
+                : 'PENDIENTE'
+              : newPending > 0
+                ? 'PARCIAL'
+                : 'PAGADA';
+          updatedById.set(inst.id, {
+            ...inst,
+            paidAmount: newPaid,
+            pendingAmount: newPending,
+            status: newStatus,
+            lastPaymentDate: newPaid <= 0 ? undefined : inst.lastPaymentDate,
+          });
+          excess -= revert;
+        }
+
+        if (updatedById.size > 0) {
+          anyChanged = true;
+          this.installments = this.installments.map((inst) => updatedById.get(inst.id) || inst);
+          const hasPending = this.installments
+            .filter((i) => i.loanId === loanId)
+            .some((i) => (i.pendingAmount || 0) > 0);
+          if (hasPending && loan.status === 'PAID') {
+            this.loans = this.loans.map((l) => (l.id === loanId ? { ...l, status: 'ACTIVE' } : l));
+          }
         }
       }
     }
@@ -3292,7 +3403,10 @@ class LocalStore {
           consumedPayments[pIdx] = true;
         }
 
-        const deducted = Math.min(Math.max(0, runningBaselineCash), l.principal);
+        const hasRecordedDisbursement = disbursementTsByLoanId.has(l.id);
+        const deducted = hasRecordedDisbursement
+          ? l.principal
+          : Math.min(Math.max(0, runningBaselineCash), l.principal);
         fixedHistoricalCapitalDisbursed += deducted;
         if (l.createdAt.startsWith(todayStr)) {
           regularCapitalOutToday += deducted;
@@ -3508,7 +3622,7 @@ class LocalStore {
 
     // Registrar movimiento de caja
     const cashMov: CashMovement = {
-      id: `cm-${Date.now()}`,
+      id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       routeId: loan.routeId,
       collectorId: params.collectorId,
       sessionId,
@@ -4276,7 +4390,7 @@ class LocalStore {
     // En migración de cartulina física NO se descuenta efectivo de la caja del día de hoy
     if (!isMigration) {
       const cashMov: CashMovement = {
-        id: `cm-${Date.now()}`,
+        id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         routeId,
         collectorId,
         sessionId: this.activeSession?.id,
@@ -4483,7 +4597,7 @@ class LocalStore {
     };
 
     const cashMov: CashMovement = {
-      id: `cm-${Date.now()}`,
+      id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       routeId: prevLoan.routeId,
       collectorId: params.collectorId,
       sessionId: this.activeSession?.id,
@@ -6311,6 +6425,53 @@ class LocalStore {
       throw new Error('No se encontró el crédito asociado a este abono.');
     }
     const loan = this.loans[loanIdx];
+    if (loan.status === 'RENEWED' || loan.status === 'CANCELLED') {
+      throw new Error(
+        'Este crédito ya fue renovado o anulado y requiere corrección auditable de esa operación.'
+      );
+    }
+
+    const paymentDateStr = (payment.createdAt || '').slice(0, 10);
+    if (
+      paymentDateStr &&
+      this.settlements.some(
+        (s) => s.routeId === loan.routeId && s.status === 'SETTLED' && s.date === paymentDateStr
+      )
+    ) {
+      throw new Error(
+        `No se puede anular este abono porque la jornada ${paymentDateStr} ya fue liquidada y cerrada.`
+      );
+    }
+
+    const remainingCompletedPaymentsOnLoan = this.payments.filter(
+      (p) => p.id !== payment.id && p.loanId === loan.id && p.status === 'COMPLETED'
+    );
+    const resolveRemainingLastPaymentDate = (
+      inst: Installment,
+      newPaid: number
+    ): string | undefined => {
+      if (newPaid <= 0) return undefined;
+      let latestForInst = '';
+      for (const other of remainingCompletedPaymentsOnLoan) {
+        const touched = (other.installmentsBreakdown || []).some(
+          (b) => b.installmentId === inst.id && b.amountApplied > 0
+        );
+        if (touched) {
+          const d = (other.createdAt || '').slice(0, 10);
+          if (d > latestForInst) latestForInst = d;
+        }
+      }
+      if (latestForInst) return latestForInst;
+      if (inst.lastPaymentDate && inst.lastPaymentDate !== paymentDateStr) {
+        return inst.lastPaymentDate;
+      }
+      let latestOnLoan = '';
+      for (const other of remainingCompletedPaymentsOnLoan) {
+        const d = (other.createdAt || '').slice(0, 10);
+        if (d > latestOnLoan) latestOnLoan = d;
+      }
+      return latestOnLoan || undefined;
+    };
 
     // Revertir los montos aplicados en cada cuota afectada
     const breakdownMap = new Map<string, number>();
@@ -6342,6 +6503,7 @@ class LocalStore {
         paidAmount: newPaid,
         pendingAmount: newPending,
         status: newStatus,
+        lastPaymentDate: resolveRemainingLastPaymentDate(inst, newPaid),
       };
     });
 
@@ -6378,6 +6540,7 @@ class LocalStore {
           paidAmount: newPaid,
           pendingAmount: newPending,
           status: newStatus,
+          lastPaymentDate: resolveRemainingLastPaymentDate(inst, newPaid),
         };
       });
     }
@@ -6401,9 +6564,26 @@ class LocalStore {
     };
     this.payments[paymentIdx] = reversedPayment;
 
-    // Registrar movimiento compensatorio en caja
+    // Ajustar el total cobrado en la sesión activa si el abono pertenecía a la jornada actual
+    let sessionUpdated = false;
+    if (
+      this.activeSession &&
+      ((payment.sessionId && this.activeSession.id === payment.sessionId) ||
+        (paymentDateStr &&
+          this.activeSession.date === paymentDateStr &&
+          this.activeSession.routeId === loan.routeId))
+    ) {
+      this.activeSession = {
+        ...this.activeSession,
+        collectedAmount: Math.max(0, (this.activeSession.collectedAmount || 0) - payment.amountReceived),
+      };
+      sessionUpdated = true;
+    }
+
+    // Registrar movimiento compensatorio en caja (hora local Colombia sin sufijo Z erróneo)
+    const nowTimeStr = new Date().toTimeString().split(' ')[0] || '12:00:00';
     const reversalMovement: CashMovement = {
-      id: `csm-rev-${Date.now()}`,
+      id: `csm-rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       routeId: loan.routeId,
       collectorId: params.userId,
       sessionId: this.activeSession?.id,
@@ -6412,7 +6592,7 @@ class LocalStore {
       amount: payment.amountReceived,
       referenceId: payment.id,
       description: `Reverso auditado de abono (${loan.loanNumber}): ${cleanReason}`,
-      createdAt: `${params.todayStr}T${new Date().toTimeString().split(' ')[0]}Z`,
+      createdAt: `${params.todayStr} ${nowTimeStr}`,
     };
     this.cashMovements.unshift(reversalMovement);
 
@@ -6436,6 +6616,9 @@ class LocalStore {
       safeStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(this.loans)),
       safeStorage.setItem(STORAGE_KEYS.CASH_MOVEMENTS, JSON.stringify(this.cashMovements)),
       safeStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(this.auditLogs)),
+      ...(sessionUpdated && this.activeSession
+        ? [safeStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(this.activeSession))]
+        : []),
     ]);
 
     this.notify();

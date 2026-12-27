@@ -381,6 +381,34 @@ public class SupabaseRegistryClient {
     }
 
     /**
+     * Propaga explícitamente el estado REVERSED de un pago por (office_id, idempotency_key)
+     * cuando un upsert en lote chocó por 409 de clave de idempotencia heredada.
+     */
+    public void patchPaymentStatusByIdempotencyKey(
+            String supabaseUrl,
+            String apiKey,
+            String officeId,
+            String idempotencyKey,
+            String status
+    ) throws Exception {
+        if (officeId == null || officeId.isBlank() || idempotencyKey == null || idempotencyKey.isBlank()) return;
+        validateConnection(supabaseUrl, apiKey);
+        String url = normalizeBaseUrl(supabaseUrl)
+                + "/rest/v1/payments?office_id=eq." + URLEncoder.encode(officeId.trim(), StandardCharsets.UTF_8)
+                + "&idempotency_key=eq." + URLEncoder.encode(idempotencyKey.trim(), StandardCharsets.UTF_8);
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("status", status);
+        HttpRequest req = baseRequest(url, apiKey, activeSessionToken, null)
+                .header("Prefer", "return=minimal")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                .build();
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() >= 400) {
+            throw new IllegalStateException("Error actualizando estado de pago (" + resp.statusCode() + "): " + resp.body());
+        }
+    }
+
+    /**
      * PostgREST exige que todos los objetos dentro de un mismo lote JSON tengan exactamente
      * el mismo conjunto de llaves de primer nivel (de lo contrario devuelve HTTP 400 PGRST102).
      * Esta normalización garantiza llaves uniformes insertando null cuando una fila omite una llave opcional.

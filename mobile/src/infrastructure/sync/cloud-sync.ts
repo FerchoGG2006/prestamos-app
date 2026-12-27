@@ -311,10 +311,22 @@ class CloudSyncEngine {
       }
     }
 
-    // Sincronización periódica de respaldo cada 45 segundos
+    // Sincronización periódica de respaldo cada 45 segundos:
+    // Si el dispositivo está inactivo sin cambios locales pendientes, solo consulta el cursor remoto
+    // (PULL) para impedir que una caché atrasada sobrescriba anulaciones/cambios hechos en otro equipo.
     if (!this.syncTimer) {
       this.syncTimer = setInterval(() => {
-        this.syncNowIfAutoEnabled().catch(() => {});
+        const needsPush =
+          this.hasLocalDirtyChanges ||
+          localStore.isSettingsLocalDirty() ||
+          localStore.getPendingDeletedCustomerIds().length > 0 ||
+          localStore.getPendingPrunedLoanIds().length > 0 ||
+          this.outboxCount > 0;
+        if (needsPush) {
+          this.syncNowIfAutoEnabled().catch(() => {});
+        } else {
+          this.pollSyncCursor().catch(() => {});
+        }
       }, 45000);
       if (typeof (this.syncTimer as any)?.unref === 'function') {
         (this.syncTimer as any).unref();

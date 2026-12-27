@@ -605,4 +605,196 @@ class DesktopCloudSyncServiceTest {
                 "ANULACION_CREDITO local debe mapear a LOAN_CANCELLATION en la nube"
         );
     }
+
+    @Test
+    void syncPreservesLocallyReversedInstallmentsAndPushesReversalEvenAfter409BatchConflict() throws Exception {
+        String now = "2026-12-27T09:00:00";
+        DesktopCloudSyncService service = null;
+        try {
+            settingRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.SystemSettingEntity(
+                    OfficeLicensingService.KEY_OFFICE_ID, "off-rev-guard", now));
+            settingRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.SystemSettingEntity(
+                    OfficeLicensingService.KEY_CLOUD_SESSION_TOKEN, "tok-rev-guard", now));
+
+            // Estado local tras ejecutar ReversePaymentUseCase en Desktop (aún no subido a Supabase):
+            // Pago ANULADO, cuota #1 revertida a paid=0 / PENDIENTE y movimiento ANULACION_PAGO presente.
+            userRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.AppUserEntity(
+                    "usr-col-rg", "col-rg", "hash", "Cobrador RG", 1, now));
+            routeRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.RouteEntity(
+                    "rt-rg", "Ruta RG", "usr-col-rg", 1, now));
+            var cust = new com.cartera.infrastructure.persistence.entity.CustomerEntity();
+            cust.setId("cust-rg");
+            cust.setFullName("Cliente Reverso Desktop");
+            cust.setDocumentNumber("DOC-RG-1");
+            cust.setPhone("3000000000");
+            cust.setAddress("Calle 1");
+            cust.setNeighborhood("Centro");
+            cust.setRouteId("rt-rg");
+            cust.setCollectorId("usr-col-rg");
+            cust.setStatus("ACTIVO");
+            cust.setOrderIndex(1);
+            cust.setCreatedAt(now);
+            customerRepository.saveAndFlush(cust);
+            var localLoanEntity = new com.cartera.infrastructure.persistence.entity.LoanEntity(
+                    "loan-rg", "cust-rg", "rt-rg", "usr-col-rg", null, "NUEVO",
+                    new java.math.BigDecimal("100000"), new java.math.BigDecimal("0.20"),
+                    new java.math.BigDecimal("20000"), new java.math.BigDecimal("120000"),
+                    1, "DIARIO", "2026-12-26", "2026-12-26", "ACTIVO", now);
+            localLoanEntity.setLoanNumber("#00149");
+            loanRepository.saveAndFlush(localLoanEntity);
+            installmentRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.InstallmentEntity(
+                    "inst-rg-1", "loan-rg", 1, "2026-12-26",
+                    new java.math.BigDecimal("10000"), java.math.BigDecimal.ZERO, "PENDIENTE"));
+            paymentRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.PaymentEntity(
+                    "pay-rg-1", "idem-rg-1", "loan-rg", "cust-rg", "usr-col-rg", null,
+                    new java.math.BigDecimal("10000"), "EFECTIVO", "ANULADO", "2026-12-26 18:37:50", "Error"));
+            cashMovementRepository.saveAndFlush(new com.cartera.infrastructure.persistence.entity.CashMovementEntity(
+                    "cm-rg-rev-1", "rt-rg", "usr-col-rg", null, "EGRESO", "ANULACION_PAGO",
+                    new java.math.BigDecimal("10000"), "pay-rg-1", "Reverso Error", "2026-12-26 18:38:27"));
+
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            List<Boolean> singlePayIgnoreFlags = new java.util.ArrayList<>();
+            List<String> patchedIdemKeys = new java.util.ArrayList<>();
+            List<ObjectNode> pushedInstallments = new java.util.ArrayList<>();
+
+            SupabaseRegistryClient stubClient = new SupabaseRegistryClient() {
+                @Override
+                public boolean refreshCloudSession(String supabaseUrl, String apiKey) { return true; }
+
+                @Override
+                public java.util.OptionalLong fetchOfficeSyncVersion(String supabaseUrl, String apiKey) {
+                    return java.util.OptionalLong.of(25L);
+                }
+
+                @Override
+                public java.util.Optional<RemoteOffice> findOfficeById(String supabaseUrl, String apiKey, String officeId) {
+                    return java.util.Optional.of(new RemoteOffice(
+                            "off-rev-guard", "Oficina RG", "KRD-RG", "ACTIVE", "LIFETIME", null, "Admin", "", ""));
+                }
+
+                @Override
+                public java.util.Optional<com.fasterxml.jackson.databind.JsonNode> fetchOfficeSettings(String supabaseUrl, String apiKey, String officeId) {
+                    return java.util.Optional.empty();
+                }
+
+                @Override
+                public List<com.fasterxml.jackson.databind.JsonNode> fetchOfficeRows(String supabaseUrl, String apiKey, String table, String officeId) {
+                    if ("users".equals(table)) {
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "usr-col-rg").put("username", "col-rg").put("name", "Cobrador RG").put("role", "COBRADOR").put("is_active", true));
+                    }
+                    if ("routes".equals(table)) {
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "rt-rg").put("name", "Ruta RG").put("code", "RG1").put("collector_id", "usr-col-rg").put("is_active", true));
+                    }
+                    if ("customers".equals(table)) {
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "cust-rg").put("full_name", "Cliente Reverso Desktop").put("document_number", "DOC-RG-1")
+                                .put("route_id", "rt-rg").put("collector_id", "usr-col-rg").put("status", "ACTIVE"));
+                    }
+                    if ("loans".equals(table)) {
+                        // La nube todavía tiene el crédito en PAID antes de recibir el reverso local
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "loan-rg").put("loan_number", "#00149").put("customer_id", "cust-rg")
+                                .put("route_id", "rt-rg").put("collector_id", "usr-col-rg")
+                                .put("principal", 100000).put("interest_rate", 20).put("interest_amount", 20000)
+                                .put("total_agreed", 120000).put("installment_count", 1).put("frequency", "DAILY")
+                                .put("start_date", "2026-12-26").put("status", "PAID").put("created_at", "2026-12-26T17:00:00Z"));
+                    }
+                    if ("installments".equals(table)) {
+                        // La nube todavía tiene la cuota PAGADA con paid_amount=10000
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "inst-rg-1").put("loan_id", "loan-rg").put("installment_number", 1)
+                                .put("due_date", "2026-12-26").put("amount", 10000).put("paid_amount", 10000)
+                                .put("pending_amount", 0).put("status", "PAGADA"));
+                    }
+                    if ("payments".equals(table)) {
+                        // La nube todavía tiene el pago COMPLETED
+                        return List.of(mapper.createObjectNode()
+                                .put("id", "pay-rg-1").put("idempotency_key", "idem-rg-1").put("loan_id", "loan-rg")
+                                .put("customer_id", "cust-rg").put("collector_id", "usr-col-rg")
+                                .put("amount_received", 10000).put("payment_method", "CASH").put("status", "COMPLETED")
+                                .put("local_created_at", "2026-12-26 18:37:50"));
+                    }
+                    return List.of();
+                }
+
+                @Override
+                public void upsertRowsBatch(String supabaseUrl, String apiKey, String table, List<ObjectNode> rows, boolean ignoreDuplicates, String onConflict) {
+                    if ("installments".equals(table) && rows != null) {
+                        pushedInstallments.addAll(rows);
+                    }
+                    if ("payments".equals(table) && rows != null) {
+                        if (rows.size() == 1) {
+                            singlePayIgnoreFlags.add(ignoreDuplicates);
+                        }
+                        throw new IllegalStateException("Error sincronizando payments (409): uq_payments_office_idempotency");
+                    }
+                }
+
+                @Override
+                public void patchPaymentStatusByIdempotencyKey(String supabaseUrl, String apiKey, String officeId, String idempotencyKey, String status) {
+                    if ("REVERSED".equals(status)) {
+                        patchedIdemKeys.add(idempotencyKey);
+                    }
+                }
+            };
+            stubClient.setActiveSessionToken("tok-rev-guard");
+
+            service = new DesktopCloudSyncService(
+                    authService, licensingService, stubClient, backupService, ledgerService,
+                    txManager, jdbcTemplate, userRepository, routeRepository, customerRepository,
+                    loanRepository, installmentRepository, paymentRepository, allocationRepository,
+                    renewalRepository, cashMovementRepository, settingRepository, auditLogRepository
+            );
+
+            service.syncSilentlyInBackground();
+
+            var localLoan = loanRepository.findById("loan-rg").orElseThrow();
+            var localInst = installmentRepository.findById("inst-rg-1").orElseThrow();
+            var localPay = paymentRepository.findById("pay-rg-1").orElseThrow();
+
+            assertEquals("ACTIVO", localLoan.getStatus(), "PULL no debe volver a cerrar a PAGADO un crédito reabierto por reverso local");
+            assertEquals(0, java.math.BigDecimal.ZERO.compareTo(localInst.getPaidAmount()),
+                    "PULL no debe sobrescribir la cuota revertida localmente con paid_amount=10000 de la nube");
+            assertEquals("PENDIENTE", localInst.getStatus(), "La cuota revertida localmente debe permanecer PENDIENTE");
+            assertEquals("ANULADO", localPay.getStatus(), "El pago local debe permanecer ANULADO");
+            assertTrue(pushedInstallments.stream().anyMatch(n -> "inst-rg-1".equals(n.path("id").asText()) && n.path("paid_amount").decimalValue().signum() == 0),
+                    "PUSH debe subir la cuota revertida con paid_amount=0 a Supabase");
+            assertTrue(singlePayIgnoreFlags.contains(false), "Reintento individual tras 409 debe usar ignoreDuplicates=false");
+            assertTrue(patchedIdemKeys.contains("idem-rg-1"), "Si el reintento individual choca con 409, debe propagar REVERSED vía PATCH por idempotency_key");
+
+            // Segundo caso: si un cliente viejo dejó en la nube la cuota PAGADA ($10k) con pago ya REVERSED
+            // en un crédito no migrado (inst_paid=10k > pay_completed=0), Desktop debe auto-sanar la cuota a $0.
+            var staleInst = installmentRepository.findById("inst-rg-1").orElseThrow();
+            staleInst.setPaidAmount(new java.math.BigDecimal("10000"));
+            staleInst.setStatus("PAGADA");
+            installmentRepository.saveAndFlush(staleInst);
+            pushedInstallments.clear();
+
+            service.syncSilentlyInBackground();
+            var healedInst = installmentRepository.findById("inst-rg-1").orElseThrow();
+            assertEquals(0, java.math.BigDecimal.ZERO.compareTo(healedInst.getPaidAmount()),
+                    "Desktop debe auto-sanar cuotas excedentes en créditos no migrados con pagos ANULADOS");
+        } finally {
+            if (service != null) service.shutdownImmediateSync();
+            jdbcTemplate.update("DELETE FROM cash_movement WHERE id = 'cm-rg-rev-1'");
+            jdbcTemplate.update("DELETE FROM payment WHERE id = 'pay-rg-1'");
+            jdbcTemplate.update("DELETE FROM installment WHERE id = 'inst-rg-1'");
+            jdbcTemplate.update("DELETE FROM loan WHERE id = 'loan-rg'");
+            jdbcTemplate.update("DELETE FROM customer WHERE id = 'cust-rg'");
+            jdbcTemplate.update("DELETE FROM route WHERE id = 'rt-rg'");
+            jdbcTemplate.update("DELETE FROM user_role WHERE user_id = 'usr-col-rg'");
+            jdbcTemplate.update("DELETE FROM app_user WHERE id = 'usr-col-rg'");
+            for (String k : List.of(
+                    OfficeLicensingService.KEY_OFFICE_ID, OfficeLicensingService.KEY_CLOUD_SESSION_TOKEN,
+                    OfficeLicensingService.KEY_ACTIVATION_CODE, OfficeLicensingService.KEY_LICENSE_STATUS,
+                    OfficeLicensingService.KEY_LICENSE_PLAN, OfficeLicensingService.KEY_LICENSE_EXPIRES_AT,
+                    "company_name", "office.company_name", "office_setup_completed"
+            )) {
+                settingRepository.findById(k).ifPresent(settingRepository::delete);
+            }
+            settingRepository.flush();
+        }
+    }
 }
