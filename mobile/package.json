@@ -32,6 +32,7 @@
     "web": "expo start --web",
     "typecheck": "node --stack-size=16384 ./node_modules/typescript/bin/tsc --noEmit",
     "test:finance": "node scripts/test-finance.cjs",
+    "deploy:web": "node scripts/deploy-web-safe.cjs",
     "ota:android:preview": "npx eas-cli update --branch preview --environment preview --platform android --non-interactive",
     "ota:android:production": "npx eas-cli update --branch production --environment production --platform android --non-interactive"
   },
