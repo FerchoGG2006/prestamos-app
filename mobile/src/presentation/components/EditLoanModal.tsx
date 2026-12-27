@@ -150,9 +150,24 @@ export const EditLoanModal: React.FC<EditLoanModalProps> = ({
     }
   }, [visible, loan, mode, todayStr, excludeSundays, firstPendingInst?.dueDate]);
 
+  const isEditUnpaid = mode === 'EDIT_UNPAID';
+
+  const reschedulePreview = useMemo(() => {
+    if (!loan || isEditUnpaid || !/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) return null;
+    try {
+      return reschedulePendingInstallmentDates({
+        installments: loanInstallments,
+        frequency: loan.frequency,
+        nextPendingDueDateStr: targetDateStr,
+        excludeSundays,
+      });
+    } catch {
+      return null;
+    }
+  }, [loan, isEditUnpaid, loanInstallments, loan?.frequency, targetDateStr, excludeSundays]);
+
   if (!customer || !loan) return null;
 
-  const isEditUnpaid = mode === 'EDIT_UNPAID';
   const isFixedDate = frequency === 'FIXED_DATE';
   const principal = parseInt(principalStr.replace(/\D/g, ''), 10) || 0;
   const interestRate = Math.max(0, (parseFloat(interestPercentStr.replace(',', '.')) || 0) / 100);
@@ -174,20 +189,6 @@ export const EditLoanModal: React.FC<EditLoanModalProps> = ({
         })
       : 0;
   const principalChanged = principal !== Math.round(loan.principal || 0);
-
-  const reschedulePreview = useMemo(() => {
-    if (isEditUnpaid || !/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) return null;
-    try {
-      return reschedulePendingInstallmentDates({
-        installments: loanInstallments,
-        frequency: loan.frequency,
-        nextPendingDueDateStr: targetDateStr,
-        excludeSundays,
-      });
-    } catch {
-      return null;
-    }
-  }, [isEditUnpaid, loanInstallments, loan.frequency, targetDateStr, excludeSundays]);
 
   const handleSelectFreq = (nextFreq: LoanFrequency, defaultCount: number) => {
     setFrequency(nextFreq);
