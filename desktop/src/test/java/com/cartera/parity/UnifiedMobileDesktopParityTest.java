@@ -637,4 +637,107 @@ class UnifiedMobileDesktopParityTest {
         assertMoney("0", collectionsService.getDailyMetricsForRoute(afterDate, routeId).collectedToday(),
                 "En la nueva jornada tras liquidar el sábado en el celular, Cobrado Hoy en Desktop debe quedar en $0");
     }
+
+    @Test
+    void multiRouteConsolidatedActiveMetricsAggregatesRoutesOnDistinctOperatingDates() {
+        String r1 = "rt-multi-galeria";
+        String r2 = "rt-multi-pello";
+        String r3 = "rt-multi-vacia";
+        LocalDate date1 = LocalDate.now().plusDays(1);
+        LocalDate date2 = LocalDate.now();
+        String nowTs = java.time.Instant.now().toString();
+
+        userRepository.save(new AppUserEntity("col-m1", "colm1", "hash", "Cobrador 1", 1, nowTs));
+        userRepository.save(new AppUserEntity("col-m2", "colm2", "hash", "Cobrador 2", 1, nowTs));
+        userRepository.save(new AppUserEntity("col-m3", "colm3", "hash", "Cobrador 3", 1, nowTs));
+
+        RouteEntity route1 = new RouteEntity(r1, "Galería", "col-m1", 1, nowTs);
+        route1.setInitialCashBase(new BigDecimal("211000"));
+        RouteEntity route2 = new RouteEntity(r2, "pello", "col-m2", 1, nowTs);
+        route2.setInitialCashBase(new BigDecimal("400000"));
+        RouteEntity route3 = new RouteEntity(r3, "Vacía", "col-m3", 1, nowTs);
+        route3.setInitialCashBase(BigDecimal.ZERO);
+        routeRepository.saveAll(List.of(route1, route2, route3));
+
+        operatingDateResolver.recordRouteOperatingDate(r1, date1, nowTs, false);
+        operatingDateResolver.recordRouteOperatingDate(r2, date2, nowTs, false);
+        operatingDateResolver.recordRouteOperatingDate(r3, date2, nowTs, false);
+
+        CustomerEntity c1 = new CustomerEntity(
+                "c-multi-1", "Melissa Mora", "DOC-M1", "3001111111", null,
+                "Calle 1", "Centro", "Valledupar", "Comerciante", "Tienda", null,
+                "ACTIVO", r1, "col-m1", nowTs
+        );
+        CustomerEntity c2 = new CustomerEntity(
+                "c-multi-2", "Cliente Pello", "DOC-M2", "3002222222", null,
+                "Calle 2", "Norte", "Valledupar", "Tendero", "Tienda", null,
+                "ACTIVO", r2, "col-m2", nowTs
+        );
+        customerRepository.saveAll(List.of(c1, c2));
+
+        LoanEntity l1 = new LoanEntity(
+                "l-multi-1", c1.getId(), r1, "col-m1", null, "MIGRACION",
+                new BigDecimal("100000"), new BigDecimal("0.20"), new BigDecimal("20000"),
+                new BigDecimal("120000"), 2, "DIARIO",
+                date2.minusDays(5).toString(), date1.plusDays(1).toString(),
+                "ACTIVO", date2.minusDays(5).toString()
+        );
+        LoanEntity l2 = new LoanEntity(
+                "l-multi-2", c2.getId(), r2, "col-m2", null, "NUEVO",
+                new BigDecimal("100000"), new BigDecimal("0.20"), new BigDecimal("20000"),
+                new BigDecimal("120000"), 1, "DIARIO",
+                date2.toString(), date2.plusDays(1).toString(),
+                "ACTIVO", date2.toString()
+        );
+        loanRepository.saveAll(List.of(l1, l2));
+
+        InstallmentEntity i1 = new InstallmentEntity("i-m1-1", l1.getId(), 1, date1.toString(),
+                new BigDecimal("30000"), new BigDecimal("30000"), "PAGADA");
+        InstallmentEntity i2 = new InstallmentEntity("i-m1-2", l1.getId(), 2, date1.plusDays(1).toString(),
+                new BigDecimal("90000"), BigDecimal.ZERO, "PENDIENTE");
+        InstallmentEntity i3 = new InstallmentEntity("i-m2-1", l2.getId(), 1, date2.toString(),
+                new BigDecimal("120000"), new BigDecimal("50000"), "PARCIAL");
+        installmentRepository.saveAll(List.of(i1, i2, i3));
+
+        PaymentEntity p1 = new PaymentEntity(
+                "p-m1", "idem-p-m1", l1.getId(), c1.getId(), "col-m1", null,
+                new BigDecimal("30000"), "EFECTIVO", "APLICADO", date1.toString() + "T10:01:07", "Cobro r1"
+        );
+        PaymentEntity p2 = new PaymentEntity(
+                "p-m2", "idem-p-m2", l2.getId(), c2.getId(), "col-m2", null,
+                new BigDecimal("50000"), "EFECTIVO", "APLICADO", date2.toString() + "T15:00:00", "Cobro r2"
+        );
+        paymentRepository.saveAll(List.of(p1, p2));
+
+        cashMovementRepository.save(new CashMovementEntity(
+                "cm-m1-p", r1, "col-m1", null, "ENTRADA", "PAGO_CUOTA",
+                new BigDecimal("30000"), p1.getId(), "Cobro r1", date1.toString() + "T10:01:07"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "cm-m2-d", r2, "col-m2", null, "SALIDA", "DESEMBOLSO",
+                new BigDecimal("100000"), l2.getId(), "Desembolso r2", date2.toString() + "T14:00:00"
+        ));
+        cashMovementRepository.save(new CashMovementEntity(
+                "cm-m2-p", r2, "col-m2", null, "ENTRADA", "PAGO_CUOTA",
+                new BigDecimal("50000"), p2.getId(), "Cobro r2", date2.toString() + "T15:00:00"
+        ));
+
+        var m1 = collectionsService.getDailyMetricsForRoute(date1, r1);
+        var m2 = collectionsService.getDailyMetricsForRoute(date2, r2);
+        var m3 = collectionsService.getDailyMetricsForRoute(date2, r3);
+        assertMoney("30000", m1.collectedToday(), "Ruta 1 cobró $30.000 en su jornada date1");
+        assertMoney("50000", m2.collectedToday(), "Ruta 2 cobró $50.000 en su jornada date2");
+        assertMoney("0", m3.collectedToday(), "Ruta 3 vacía debe reportar $0");
+        assertMoney("0", m3.totalActiveDebt(), "Ruta 3 vacía debe reportar $0 en cartera");
+
+        var consolidated = collectionsService.getConsolidatedActiveMetrics();
+        assertMoney("80000", consolidated.collectedToday(),
+                "Consolidado ALL debe sumar $30.000 (date1) + $50.000 (date2) = $80.000");
+        assertMoney("160000", consolidated.totalActiveDebt(),
+                "Consolidado ALL cartera activa = $90.000 + $70.000 + $0");
+        assertMoney("591000", consolidated.cashBalance(),
+                "Consolidado ALL efectivo = ($211k + $30k) + ($400k - $100k + $50k) = $591.000");
+        assertMoney("751000", consolidated.totalAdministrativeCapital(),
+                "Consolidado ALL patrimonio = $160.000 + $591.000 = $751.000");
+    }
 }

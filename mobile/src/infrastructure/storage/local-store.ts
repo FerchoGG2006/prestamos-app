@@ -1011,6 +1011,100 @@ class LocalStore {
     return true;
   }
 
+  private matchesRouteFilter(recordRouteId: string | undefined, targetRouteId: string): boolean {
+    const cleanRec = (recordRouteId || '').trim();
+    if (cleanRec) return cleanRec === targetRouteId;
+    const fallbackRouteId = this.routes[0]?.id || '';
+    return Boolean(fallbackRouteId && fallbackRouteId === targetRouteId);
+  }
+
+  /**
+   * Resuelve de forma pura (sin mutar `activeSession` ni `officeConfig`) la jornada operativa
+   * activa de una ruta específica, respetando su fecha sincronizada, liquidaciones cerradas y
+   * auto-alineación de jornadas pasadas vacías (Spec 026).
+   */
+  public getOperatingDateForRoute(
+    routeId: string,
+    calendarTodayStr: string = getLocalTodayStr()
+  ): string {
+    const cleanRoute = (routeId || '').trim();
+    if (!cleanRoute || cleanRoute === 'ALL') {
+      return this.activeSession?.date || calendarTodayStr;
+    }
+    const excludeSundays = this.officeConfig.excludeSundays ?? true;
+    const syncedRaw = String(this.officeConfig.activeOperatingDateByRoute?.[cleanRoute] || '').trim();
+    const validSyncedDate = /^\d{4}-\d{2}-\d{2}$/.test(syncedRaw) ? syncedRaw : '';
+
+    let candidateDate = validSyncedDate;
+    if (!candidateDate && this.activeSession?.routeId === cleanRoute && this.activeSession?.date) {
+      candidateDate = this.activeSession.date;
+    }
+    if (!candidateDate) {
+      // Buscar última fecha con pagos aplicados posteriores a la última liquidación cerrada de esta ruta
+      const settledDates = new Set(
+        this.settlements
+          .filter((s) => s.status === 'SETTLED' && this.matchesRouteFilter(s.routeId, cleanRoute))
+          .map((s) => s.date)
+      );
+      let lastSettled = '';
+      settledDates.forEach((d) => {
+        if (d > lastSettled) lastSettled = d;
+      });
+      const routeLoanIds = new Set(
+        this.loans.filter((l) => this.matchesRouteFilter(l.routeId, cleanRoute)).map((l) => l.id)
+      );
+      let latestOpenPaymentDate = '';
+      for (const p of this.payments) {
+        if (p.status !== 'COMPLETED' || !routeLoanIds.has(p.loanId)) continue;
+        const d = (p.createdAt || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+        if (lastSettled && d <= lastSettled) continue;
+        if (settledDates.has(d)) continue;
+        if (d > latestOpenPaymentDate) latestOpenPaymentDate = d;
+      }
+      candidateDate = latestOpenPaymentDate || calendarTodayStr;
+    }
+
+    let guard = 0;
+    while (guard < 31 && this.hasSettledRouteDate(cleanRoute, candidateDate)) {
+      candidateDate = addDaysToDate(candidateDate, 1);
+      if (excludeSundays && this.isSundayIso(candidateDate) && candidateDate !== calendarTodayStr) {
+        candidateDate = addDaysToDate(candidateDate, 1);
+      }
+      guard += 1;
+    }
+
+    let pastGuard = 0;
+    while (
+      pastGuard < 60 &&
+      candidateDate < calendarTodayStr &&
+      !this.hasUnsettledActivityOnDate(candidateDate, cleanRoute)
+    ) {
+      const next = addDaysToDate(candidateDate, 1);
+      if (next >= calendarTodayStr) {
+        candidateDate = calendarTodayStr;
+        let postTodayGuard = 0;
+        while (postTodayGuard < 31 && this.hasSettledRouteDate(cleanRoute, candidateDate)) {
+          candidateDate = addDaysToDate(candidateDate, 1);
+          if (excludeSundays && this.isSundayIso(candidateDate)) {
+            candidateDate = addDaysToDate(candidateDate, 1);
+          }
+          postTodayGuard += 1;
+        }
+        break;
+      }
+      candidateDate = next;
+      let innerGuard = 0;
+      while (innerGuard < 31 && this.hasSettledRouteDate(cleanRoute, candidateDate)) {
+        candidateDate = addDaysToDate(candidateDate, 1);
+        innerGuard += 1;
+      }
+      pastGuard += 1;
+    }
+
+    return candidateDate;
+  }
+
   /**
    * Spec 026: Determina si una fecha específica tiene actividad operativa sin liquidar
    * (pagos completados, préstamos nuevos no migrados o movimientos de caja de la ruta).
@@ -1145,14 +1239,20 @@ class LocalStore {
         ? String(this.officeConfig.activeOperatingDateByRoute[targetRouteId]).trim()
         : '';
     const validSyncedDate = /^\d{4}-\d{2}-\d{2}$/.test(syncedRouteDate) ? syncedRouteDate : '';
-    let candidateDate = prevDate || validSyncedDate || calendarToday;
+    const isSwitchingToAnotherRoute = Boolean(cleanPref && prevRoute && prevRoute !== cleanPref);
+    // Al cambiar explícitamente a otra ruta, NUNCA heredar la fecha de la ruta anterior:
+    // respetar la jornada propia de la ruta destino (`validSyncedDate` o su jornada abierta).
+    let candidateDate = isSwitchingToAnotherRoute
+      ? validSyncedDate || this.getOperatingDateForRoute(cleanPref, calendarToday)
+      : prevDate || validSyncedDate || calendarToday;
 
-    // En oficinas multi-ruta: si el usuario cambia explícitamente a otra ruta distinta cuya jornada
-    // de hoy aún no está cerrada y no tiene movimientos futuros, re-anclar a la fecha calendario de hoy.
+    // En oficinas multi-ruta: solo cuando la ruta destino NO tiene fecha propia guardada y heredaría
+    // una fecha futura sin actividad, re-anclar a la fecha calendario de hoy.
     if (
       cleanPref &&
       prevRoute &&
       prevRoute !== cleanPref &&
+      !validSyncedDate &&
       candidateDate > calendarToday &&
       !this.hasSettledRouteDate(cleanPref, calendarToday)
     ) {
@@ -2999,7 +3099,7 @@ class LocalStore {
     return perfMonitor.traceSync(`getDailyRouteMetrics(${cacheKey})`, () => {
     const filterByRoute = Boolean(routeIdFilter && routeIdFilter !== 'ALL');
     const scopedLoans = filterByRoute
-      ? this.loans.filter((l) => l.routeId === routeIdFilter)
+      ? this.loans.filter((l) => this.matchesRouteFilter(l.routeId, routeIdFilter!))
       : this.loans;
     const activeLoans = scopedLoans.filter((l) => l.status === 'ACTIVE');
     const activeLoanIds = new Set(activeLoans.map((l) => l.id));
@@ -3109,7 +3209,7 @@ class LocalStore {
       : 0;
 
     const scopedCashMovements = filterByRoute
-      ? this.cashMovements.filter((cm) => cm.routeId === routeIdFilter)
+      ? this.cashMovements.filter((cm) => this.matchesRouteFilter(cm.routeId, routeIdFilter!))
       : this.cashMovements;
 
     // Desembolsos de hoy (préstamos nuevos + renovaciones netas) menos créditos anulados hoy
@@ -3516,6 +3616,122 @@ class LocalStore {
     this.metricsCache.set(cacheKey, computedMetrics);
     return computedMetrics;
     });
+  }
+
+  /**
+   * Métricas consolidadas de toda la oficina ("Todas las Rutas"):
+   * Cuando existen 2 o más rutas activas (que pueden operar en jornadas distintas, ej. una en lunes
+   * y otra recién creada en domingo), evalúa cada ruta sobre su propia jornada operativa activa
+   * y agrega los totales exactos para que `Cobrado hoy`, `Meta`, `Cartera`, `Base` y `Patrimonio`
+   * nunca se distorsionen ni caigan a `$0`.
+   */
+  public getConsolidatedActiveMetrics(
+    fallbackTodayStr: string = getLocalTodayStr()
+  ): DailyRouteMetrics {
+    const activeRoutes = this.routes.filter((r) => r.isActive !== false);
+    if (activeRoutes.length <= 1) {
+      const singleId = activeRoutes[0]?.id;
+      const singleDate = singleId
+        ? this.getOperatingDateForRoute(singleId, fallbackTodayStr)
+        : fallbackTodayStr;
+      return this.getDailyRouteMetrics(singleDate, singleId);
+    }
+
+    let collectedToday = 0;
+    let expectedDailyGoal = 0;
+    let activeCapitalInStreet = 0;
+    let overdueTotalAmount = 0;
+    let overdueCustomersCount = 0;
+    let collectedCashToday = 0;
+    let collectedDigitalToday = 0;
+    let disbursedToday = 0;
+    let expensesToday = 0;
+    let recaudoRetiradoToday = 0;
+    let capitalInjectedToday = 0;
+    let paperworkRetiradoToday = 0;
+    let paperworkGeneratedToday = 0;
+    let paperworkAvailableBalance = 0;
+    let autoOpeningRouteBase = 0;
+    let openingRouteBase = 0;
+    let cashAvailableInHand = 0;
+    let visitedCustomersCount = 0;
+    let expectedCustomersCount = 0;
+    let routeTargetCustomers = 0;
+    let salidasCount = 0;
+    let salidasCapitalPlaced = 0;
+    let salidasRefinancedBalance = 0;
+    let salidasNetCashDisbursed = 0;
+
+    for (const rt of activeRoutes) {
+      const rtDate = this.getOperatingDateForRoute(rt.id, fallbackTodayStr);
+      const rm = this.getDailyRouteMetrics(rtDate, rt.id);
+      collectedToday += rm.collectedToday || 0;
+      expectedDailyGoal += rm.expectedDailyGoal || 0;
+      activeCapitalInStreet += rm.activeCapitalInStreet || 0;
+      overdueTotalAmount += rm.overdueTotalAmount || 0;
+      overdueCustomersCount += rm.overdueCustomersCount || 0;
+      collectedCashToday += rm.collectedCashToday || 0;
+      collectedDigitalToday += rm.collectedDigitalToday || 0;
+      disbursedToday += rm.disbursedToday || 0;
+      expensesToday += rm.expensesToday || 0;
+      recaudoRetiradoToday += rm.recaudoRetiradoToday || 0;
+      capitalInjectedToday += rm.capitalInjectedToday || 0;
+      paperworkRetiradoToday += rm.paperworkRetiradoToday || 0;
+      paperworkGeneratedToday += rm.paperworkGeneratedToday || 0;
+      paperworkAvailableBalance += rm.paperworkAvailableBalance || 0;
+      autoOpeningRouteBase += rm.autoOpeningRouteBase || 0;
+      openingRouteBase += rm.openingRouteBase || 0;
+      cashAvailableInHand += rm.cashAvailableInHand || 0;
+      visitedCustomersCount += rm.visitedCustomersCount || 0;
+      expectedCustomersCount += rm.expectedCustomersCount || 0;
+      routeTargetCustomers += rm.routeTargetCustomers || 0;
+      salidasCount += rm.salidasCount || 0;
+      salidasCapitalPlaced += rm.salidasCapitalPlaced || 0;
+      salidasRefinancedBalance += rm.salidasRefinancedBalance || 0;
+      salidasNetCashDisbursed += rm.salidasNetCashDisbursed || 0;
+    }
+
+    const totalAdministrativeCapital = Math.max(
+      0,
+      activeCapitalInStreet + cashAvailableInHand + collectedDigitalToday
+    );
+    const totalOfficeBaseWithPaperwork =
+      cashAvailableInHand + collectedDigitalToday + paperworkAvailableBalance;
+    const progressRatio =
+      expectedDailyGoal > 0 ? Math.min(1, Math.max(0, collectedToday / expectedDailyGoal)) : 0;
+    const progressPercentage = Math.round(progressRatio * 100);
+
+    return {
+      plenoCollected: collectedToday,
+      collectedToday,
+      expectedDailyGoal,
+      progressRatio,
+      progressPercentage,
+      activeCapitalInStreet,
+      overdueTotalAmount,
+      overdueCustomersCount,
+      collectedCashToday,
+      collectedDigitalToday,
+      disbursedToday,
+      expensesToday,
+      recaudoRetiradoToday,
+      capitalInjectedToday,
+      paperworkRetiradoToday,
+      paperworkGeneratedToday,
+      paperworkAvailableBalance,
+      totalOfficeBaseWithPaperwork,
+      autoOpeningRouteBase,
+      openingRouteBase,
+      cashAvailableInHand,
+      totalAdministrativeCapital,
+      visitedCustomersCount,
+      expectedCustomersCount,
+      routeTargetCustomers,
+      salidasCount,
+      salidasCapitalPlaced,
+      salidasRefinancedBalance,
+      salidasNetCashDisbursed,
+    };
   }
 
   // --- MUTACIONES OPERATIVAS Y FINANCIERAS ---
@@ -5195,7 +5411,7 @@ class LocalStore {
   public getPaperworkAvailableBalance(routeId?: string): number {
     const isFilter = Boolean(routeId && routeId !== 'ALL');
     const scopedLoans = isFilter
-      ? this.loans.filter((l) => l.routeId === routeId)
+      ? this.loans.filter((l) => this.matchesRouteFilter(l.routeId, routeId!))
       : this.loans;
     const validLoanIds = new Set(
       scopedLoans
@@ -5217,7 +5433,7 @@ class LocalStore {
         (cm) =>
           cm.type === 'EXPENSE' &&
           cm.category === 'RETIRO_PAPELERIA' &&
-          (!isFilter || cm.routeId === routeId)
+          (!isFilter || this.matchesRouteFilter(cm.routeId, routeId!))
       )
       .reduce((sum, cm) => sum + Math.max(0, cm.amount || 0), 0);
 
@@ -6947,7 +7163,7 @@ class LocalStore {
       (p) => !filterByRoute || scopedLoanIds.has(p.loanId)
     );
     const scopedCashMovements = filterByRoute
-      ? this.cashMovements.filter((cm) => cm.routeId === routeIdFilter)
+      ? this.cashMovements.filter((cm) => this.matchesRouteFilter(cm.routeId, routeIdFilter!))
       : this.cashMovements;
 
     const activeLoans = scopedLoans.filter((l) => l.status === 'ACTIVE');

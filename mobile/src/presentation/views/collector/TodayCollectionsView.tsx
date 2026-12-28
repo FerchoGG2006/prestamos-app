@@ -110,7 +110,9 @@ interface TodayCollectionsViewProps {
   viewMode?: 'DASHBOARD' | 'ROUTE';
   onNavigateToRoute?: () => void;
   activeRouteLabel?: string;
+  selectedRouteId?: string;
   onOpenRouteSelector?: () => void;
+  onSelectRouteById?: (routeId: string) => void;
   /** Filtro de estado con el que abre la hoja de ruta (ej. 'PROMESAS' desde la campana). */
   initialFilter?: FilterType;
   onOpenCapitalConfig?: () => void;
@@ -174,7 +176,9 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   viewMode = 'ROUTE',
   onNavigateToRoute,
   activeRouteLabel,
+  selectedRouteId,
   onOpenRouteSelector,
+  onSelectRouteById,
   initialFilter = 'TODOS',
   onOpenCapitalConfig,
   onEditUnpaidLoan,
@@ -896,14 +900,9 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
   };
 
   const renderAdminGeneralDashboard = () => {
-    const allRoutes = localStore.getRoutes();
+    const allRoutes = localStore.getRoutes().filter((r) => r.isActive !== false);
     const allUsers = localStore.getUsers();
-    const allLoans = localStore.getLoans();
-    const activeLoans = allLoans.filter((l) => l.status === 'ACTIVE');
-
-    const totalCollectedGlobal = payments
-      .filter((p) => p.status === 'COMPLETED' && p.createdAt?.startsWith(todayStr))
-      .reduce((sum, p) => sum + p.amountReceived, 0);
+    const collectedSummaryAmount = metrics.collectedToday || 0;
 
     const totalOverdueAmount = metrics.overdueTotalAmount || 0;
     const totalOverdueCount = metrics.overdueCustomersCount || 0;
@@ -1140,13 +1139,13 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
                   styles.resumenTileAmount,
                   {
                     color: '#15803D',
-                    fontSize: getTileFontSize(totalCollectedGlobal > 0 ? totalCollectedGlobal : metrics.collectedToday),
+                    fontSize: getTileFontSize(collectedSummaryAmount),
                   },
                 ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
-                {maskIfPrivate(totalCollectedGlobal > 0 ? totalCollectedGlobal : metrics.collectedToday)}
+                {maskIfPrivate(collectedSummaryAmount)}
               </Text>
               <Text style={styles.resumenTileSubGreen}>
                 {metrics.expectedDailyGoal > 0
@@ -1300,18 +1299,35 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
           ) : (
             allRoutes.map((rt, index) => {
               const collectorUser = allUsers.find((u) => u.id === rt.collectorId);
-              const rtLoans = loans.filter((l) => l.routeId === rt.id && l.status === 'ACTIVE');
-              const rtLoanIds = new Set(rtLoans.map((l) => l.id));
-              const rtStreetCapital = installments
-                .filter((i) => rtLoanIds.has(i.loanId))
-                .reduce((sum, i) => sum + (i.pendingAmount || 0), 0);
+              // Cada ruta se evalúa de forma 100% independiente sobre su propia jornada operativa activa,
+              // sin depender del filtro seleccionado arriba ni heredar jamás montos de otra ruta o del consolidado.
+              const rtOperatingDate = localStore.getOperatingDateForRoute(rt.id, todayStr);
+              const rtMetrics = localStore.getDailyRouteMetrics(rtOperatingDate, rt.id);
+              const rtPatrimonio = rtMetrics.totalAdministrativeCapital || 0;
+              const rtStreetCapital = rtMetrics.activeCapitalInStreet || 0;
+              const rtOfficeBase =
+                (rtMetrics.cashAvailableInHand || 0) +
+                (rtMetrics.collectedDigitalToday || 0) +
+                (rtMetrics.paperworkAvailableBalance || 0);
+              const isRouteSelected = selectedRouteId === rt.id;
 
               return (
                 <TouchableOpacity
                   key={rt.id}
-                  style={styles.routeListItem}
+                  style={[
+                    styles.routeListItem,
+                    isRouteSelected && { borderColor: '#2563EB', backgroundColor: '#F8FAFF' },
+                  ]}
                   activeOpacity={0.75}
-                  onPress={onNavigateToRoute ? onNavigateToRoute : onOpenRouteSelector}
+                  onPress={() => {
+                    if (onSelectRouteById) {
+                      onSelectRouteById(rt.id);
+                    } else if (onNavigateToRoute) {
+                      onNavigateToRoute();
+                    } else if (onOpenRouteSelector) {
+                      onOpenRouteSelector();
+                    }
+                  }}
                 >
                   {/* Badge R1, R2, etc. */}
                   <View style={styles.routeBadgeSquare}>
@@ -1320,21 +1336,47 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
 
                   {/* Info de la ruta */}
                   <View style={styles.routeItemInfo}>
-                    <Text style={styles.routeItemTitle} numberOfLines={1}>{rt.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={styles.routeItemTitle} numberOfLines={1}>{rt.name}</Text>
+                      <View style={styles.routeActiveDot} />
+                    </View>
                     <Text style={styles.routeItemSubtitle} numberOfLines={1}>
-                      {collectorUser?.name || 'Cobrador 1'}
+                      {collectorUser?.name || 'Sin asignar'}
+                    </Text>
+                    <Text
+                      style={{
+                        fontFamily: FONT_FAMILY,
+                        fontSize: 11,
+                        fontWeight: '600',
+                        color: '#64748B',
+                        marginTop: 2,
+                      }}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                    >
+                      Calle {maskIfPrivate(rtStreetCapital)} · Base {maskIfPrivate(rtOfficeBase)}
                     </Text>
                   </View>
 
-                  {/* Estado y Monto */}
+                  {/* Patrimonio real de esta ruta */}
                   <View style={styles.routeItemRight}>
-                    <View style={styles.routeActivePill}>
-                      <View style={styles.routeActiveDot} />
-                      <Text style={styles.routeActivePillText}>Activa</Text>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.routeItemAmount} numberOfLines={1}>
+                        {maskIfPrivate(rtPatrimonio)}
+                      </Text>
+                      <Text
+                        style={{
+                          fontFamily: FONT_FAMILY,
+                          fontSize: 10,
+                          fontWeight: '600',
+                          color: '#64748B',
+                          marginTop: 1,
+                        }}
+                        numberOfLines={1}
+                      >
+                        Patrimonio
+                      </Text>
                     </View>
-                    <Text style={styles.routeItemAmount} numberOfLines={1}>
-                      {formatCOP(rtStreetCapital > 0 ? rtStreetCapital : metrics.activeCapitalInStreet)}
-                    </Text>
                     <ChevronRight size={15} color={COLORS.textSecondary} />
                   </View>
                 </TouchableOpacity>

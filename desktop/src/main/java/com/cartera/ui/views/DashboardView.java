@@ -516,10 +516,18 @@ public class DashboardView extends VBox {
 
     public void refresh() {
         String selectedRoute = com.cartera.infrastructure.security.UserSessionContext.getSelectedRouteId();
+        boolean isAllRoutes = selectedRoute == null || "ALL".equalsIgnoreCase(selectedRoute);
         LocalDate calendarToday = LocalDate.now();
-        LocalDate operatingDate = collectionsService.resolveActiveOperatingDate(selectedRoute);
-        var m = collectionsService.getDailyMetricsForRoute(operatingDate, selectedRoute);
-        List<CollectionItem> items = collectionsService.getTodayCollectionItemsForRoute(operatingDate, selectedRoute);
+        var m = isAllRoutes
+                ? collectionsService.getConsolidatedActiveMetrics()
+                : collectionsService.getDailyMetricsForRoute(
+                        collectionsService.resolveActiveOperatingDate(selectedRoute), selectedRoute);
+        LocalDate operatingDate = m.operatingDate() != null
+                ? m.operatingDate()
+                : collectionsService.resolveActiveOperatingDate(selectedRoute);
+        List<CollectionItem> items = isAllRoutes
+                ? collectionsService.getConsolidatedActiveCollectionItems()
+                : collectionsService.getTodayCollectionItemsForRoute(operatingDate, selectedRoute);
 
         // 1. Cálculos de meta y porcentaje (paridad exacta con Móvil: expectedDailyGoal = cuotas hoy + mora)
         BigDecimal collected = m.collectedToday() != null ? m.collectedToday() : BigDecimal.ZERO;
@@ -570,7 +578,6 @@ public class DashboardView extends VBox {
         lblPendingCountHero.setText("Cobrados: " + paidCount + " / " + actionableCount + " clientes");
         lblTargetHero.setText("Meta esperada: " + formatMoney(expectedToday));
 
-        boolean isAllRoutes = selectedRoute == null || "ALL".equalsIgnoreCase(selectedRoute);
         String routeScopeName = "CONSOLIDADO";
         if (!isAllRoutes && routeRepository != null) {
             routeScopeName = routeRepository.findById(selectedRoute).map(RouteEntity::getName).orElse(selectedRoute);
@@ -578,9 +585,11 @@ public class DashboardView extends VBox {
         String liveDate = operatingDate.format(DATE_FORMATTER);
         liveDate = liveDate.substring(0, 1).toUpperCase() + liveDate.substring(1);
         if (lblDate != null) {
-            String openNotice = !operatingDate.equals(calendarToday)
+            String openNotice = operatingDate.isBefore(calendarToday)
                     ? " • Jornada abierta (pendiente de liquidación)"
-                    : "";
+                    : operatingDate.isAfter(calendarToday)
+                            ? " • Próxima jornada hábil"
+                            : "";
             lblDate.setText(liveDate + " • "
                     + (isAllRoutes ? "Consolidado Administrativo de Operación" : "Ruta Activa: " + routeScopeName)
                     + openNotice);

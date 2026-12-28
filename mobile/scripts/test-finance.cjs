@@ -54,6 +54,7 @@ require(path.join(__dirname, '../src/core/domain/__tests__/calculator.test.ts'))
   await require(path.join(__dirname, '../src/infrastructure/storage/__tests__/customer-delete-history-protection.test.ts')).customerDeleteHistoryProtectionTests;
   await require(path.join(__dirname, '../src/infrastructure/storage/__tests__/loan-guardrails-and-editing.test.ts')).loanGuardrailsAndEditingTests;
   await require(path.join(__dirname, '../src/infrastructure/storage/__tests__/meta-and-calendar-sync.test.ts')).metaAndCalendarSyncTests;
+  await require(path.join(__dirname, '../src/infrastructure/storage/__tests__/multi-route-metrics-and-cards.test.ts')).multiRouteMetricsAndCardsTests;
   require(path.join(__dirname, './test-ios-webclip.cjs'));
   require(path.join(__dirname, './test-react-hooks-order.cjs'));
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1069,10 +1069,10 @@ function MainApp({
             routeScopedLoanIds.has(pr.loanId) || routeScopedCustomerIds.has(pr.customerId)
         );
 
-  const routeMetrics: DailyRouteMetrics = localStore.getDailyRouteMetrics(
-    todayStr,
-    effectiveRouteFilter === 'ALL' ? undefined : effectiveRouteFilter
-  );
+  const routeMetrics: DailyRouteMetrics =
+    effectiveRouteFilter === 'ALL'
+      ? localStore.getConsolidatedActiveMetrics(todayStr)
+      : localStore.getDailyRouteMetrics(todayStr, effectiveRouteFilter);
   const pendingPromisesCount = routeScopedPromises.filter((p) => p.status === 'PENDIENTE').length;
 
   // Alertas de cartera: Moras activas y promesas de pago para hoy o vencidas
@@ -1208,7 +1208,9 @@ function MainApp({
     onRenewCustomer: (customer: Customer, loan: Loan) =>
       setRenewalModalData({ visible: true, customer, loan }),
     activeRouteLabel,
+    selectedRouteId: effectiveRouteFilter,
     onOpenRouteSelector: isAdminUser ? () => setRouteSelectorVisible(true) : undefined,
+    onSelectRouteById: isAdminUser ? (routeId: string) => setSelectedRouteId(routeId) : undefined,
     onOpenCapitalConfig: () => openOfficeConfig('CAPITAL'),
     onEditUnpaidLoan: isAdminUser ? handleOpenEditUnpaidLoan : undefined,
     onRescheduleLoan: isAdminUser ? handleOpenRescheduleLoan : undefined,

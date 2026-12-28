@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -359,6 +360,112 @@ public class TodayCollectionsService {
 
     public DailyMetrics getDailyMetrics(LocalDate date) {
         return getDailyMetricsForRoute(date, UserSessionContext.getSelectedRouteId());
+    }
+
+    /**
+     * Métricas consolidadas activas de toda la oficina ("ALL"), en paridad 1:1 con Móvil
+     * (`localStore.getConsolidatedActiveMetrics`): cuando hay 2+ rutas activas operando en jornadas
+     * distintas (ej. Ruta 1 en lunes tras liquidar sábado y Ruta 2 recién creada en domingo), suma
+     * cada ruta sobre su propia jornada operativa activa para no perder `Cobrado hoy` ni `Meta`.
+     */
+    public DailyMetrics getConsolidatedActiveMetrics() {
+        LocalDate fallbackDate = resolveActiveOperatingDate("ALL");
+        if (routeRepository == null) {
+            return getDailyMetricsForRoute(fallbackDate, "ALL");
+        }
+        List<RouteEntity> activeRoutes = routeRepository.findAll().stream()
+                .filter(r -> r.getActive() == null || r.getActive() == 1)
+                .filter(r -> r.getId() != null && !r.getId().isBlank())
+                .toList();
+        if (activeRoutes.size() <= 1) {
+            return getDailyMetricsForRoute(fallbackDate, "ALL");
+        }
+        Map<String, LocalDate> dateByRoute = new LinkedHashMap<>();
+        Set<LocalDate> distinctDates = new HashSet<>();
+        for (RouteEntity r : activeRoutes) {
+            LocalDate rd = resolveActiveOperatingDate(r.getId());
+            dateByRoute.put(r.getId(), rd);
+            distinctDates.add(rd);
+        }
+        if (distinctDates.size() <= 1) {
+            LocalDate commonDate = distinctDates.isEmpty() ? fallbackDate : distinctDates.iterator().next();
+            return getDailyMetricsForRoute(commonDate, "ALL");
+        }
+
+        BigDecimal collectedToday = BigDecimal.ZERO;
+        int pendingCount = 0;
+        int totalTodayCount = 0;
+        BigDecimal overdueAmount = BigDecimal.ZERO;
+        BigDecimal cashBalance = BigDecimal.ZERO;
+        BigDecimal totalActiveDebt = BigDecimal.ZERO;
+        BigDecimal digitalBalance = BigDecimal.ZERO;
+        BigDecimal paperworkBalance = BigDecimal.ZERO;
+        int overdueCustomersCount = 0;
+        BigDecimal expectedDailyGoal = BigDecimal.ZERO;
+
+        for (RouteEntity r : activeRoutes) {
+            DailyMetrics rm = getDailyMetricsForRoute(dateByRoute.get(r.getId()), r.getId());
+            collectedToday = collectedToday.add(rm.collectedToday() != null ? rm.collectedToday() : BigDecimal.ZERO);
+            pendingCount += rm.pendingCustomersCount();
+            totalTodayCount += rm.totalCustomersToday();
+            overdueAmount = overdueAmount.add(rm.overdueAmount() != null ? rm.overdueAmount() : BigDecimal.ZERO);
+            cashBalance = cashBalance.add(rm.cashBalance() != null ? rm.cashBalance() : BigDecimal.ZERO);
+            totalActiveDebt = totalActiveDebt.add(rm.totalActiveDebt() != null ? rm.totalActiveDebt() : BigDecimal.ZERO);
+            digitalBalance = digitalBalance.add(rm.digitalBalance() != null ? rm.digitalBalance() : BigDecimal.ZERO);
+            paperworkBalance = paperworkBalance.add(rm.paperworkBalance() != null ? rm.paperworkBalance() : BigDecimal.ZERO);
+            overdueCustomersCount += rm.overdueCustomersCount();
+            expectedDailyGoal = expectedDailyGoal.add(rm.expectedDailyGoal() != null ? rm.expectedDailyGoal() : BigDecimal.ZERO);
+        }
+
+        BigDecimal administrative = totalActiveDebt.add(cashBalance).add(digitalBalance);
+        return new DailyMetrics(
+                collectedToday,
+                pendingCount,
+                totalTodayCount,
+                overdueAmount,
+                cashBalance,
+                totalActiveDebt,
+                administrative,
+                digitalBalance,
+                paperworkBalance,
+                overdueCustomersCount,
+                expectedDailyGoal,
+                fallbackDate
+        );
+    }
+
+    /**
+     * Ítems consolidados de cobro activo en todas las rutas, evaluando cada ruta en su propia jornada
+     * cuando existan rutas con fechas operativas distintas.
+     */
+    public List<CollectionItem> getConsolidatedActiveCollectionItems() {
+        LocalDate fallbackDate = resolveActiveOperatingDate("ALL");
+        if (routeRepository == null) {
+            return getTodayCollectionItemsForRoute(fallbackDate, "ALL");
+        }
+        List<RouteEntity> activeRoutes = routeRepository.findAll().stream()
+                .filter(r -> r.getActive() == null || r.getActive() == 1)
+                .filter(r -> r.getId() != null && !r.getId().isBlank())
+                .toList();
+        if (activeRoutes.size() <= 1) {
+            return getTodayCollectionItemsForRoute(fallbackDate, "ALL");
+        }
+        Map<String, LocalDate> dateByRoute = new LinkedHashMap<>();
+        Set<LocalDate> distinctDates = new HashSet<>();
+        for (RouteEntity r : activeRoutes) {
+            LocalDate rd = resolveActiveOperatingDate(r.getId());
+            dateByRoute.put(r.getId(), rd);
+            distinctDates.add(rd);
+        }
+        if (distinctDates.size() <= 1) {
+            LocalDate commonDate = distinctDates.isEmpty() ? fallbackDate : distinctDates.iterator().next();
+            return getTodayCollectionItemsForRoute(commonDate, "ALL");
+        }
+        List<CollectionItem> combined = new ArrayList<>();
+        for (RouteEntity r : activeRoutes) {
+            combined.addAll(getTodayCollectionItemsForRoute(dateByRoute.get(r.getId()), r.getId()));
+        }
+        return combined;
     }
 
     public DailyMetrics getDailyMetricsForRoute(LocalDate date, String routeFilter) {
