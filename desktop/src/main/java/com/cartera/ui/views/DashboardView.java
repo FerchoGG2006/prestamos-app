@@ -12,6 +12,7 @@ import com.cartera.infrastructure.persistence.repository.RouteRepository;
 import com.cartera.infrastructure.persistence.repository.SystemSettingRepository;
 import com.cartera.infrastructure.security.UserSession;
 import com.cartera.infrastructure.security.UserSessionContext;
+import com.cartera.ui.util.SpanishDateFormat;
 import com.cartera.ui.util.UiLabels;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -26,7 +27,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.NumberFormat;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -44,7 +44,6 @@ import java.util.stream.Collectors;
  */
 public class DashboardView extends VBox {
     private static final NumberFormat CURRENCY = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("es-CO"));
-    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM 'de' yyyy", Locale.forLanguageTag("es-CO"));
 
     static {
         CURRENCY.setMaximumFractionDigits(0);
@@ -199,8 +198,7 @@ public class DashboardView extends VBox {
         Label title = new Label("Centro de Control y Supervisión");
         title.getStyleClass().add("section-title");
 
-        String formattedDate = LocalDate.now().format(DATE_FORMATTER);
-        formattedDate = formattedDate.substring(0, 1).toUpperCase() + formattedDate.substring(1);
+        String formattedDate = SpanishDateFormat.formatFullDate(LocalDate.now());
         lblDate = new Label(formattedDate + " • Consolidado Administrativo de Operación");
         lblDate.setStyle("-fx-text-fill: #64748b; -fx-font-size: 13px;");
         lblDate.setWrapText(true);
@@ -582,8 +580,7 @@ public class DashboardView extends VBox {
         if (!isAllRoutes && routeRepository != null) {
             routeScopeName = routeRepository.findById(selectedRoute).map(RouteEntity::getName).orElse(selectedRoute);
         }
-        String liveDate = operatingDate.format(DATE_FORMATTER);
-        liveDate = liveDate.substring(0, 1).toUpperCase() + liveDate.substring(1);
+        String liveDate = SpanishDateFormat.formatFullDate(operatingDate);
         if (lblDate != null) {
             String openNotice = operatingDate.isBefore(calendarToday)
                     ? " • Jornada abierta (pendiente de liquidación)"

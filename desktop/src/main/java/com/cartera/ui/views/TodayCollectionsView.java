@@ -769,10 +769,7 @@ public class TodayCollectionsView extends VBox {
     }
 
     private static String formatSpanishOperatingDate(LocalDate date) {
-        if (date == null) return "";
-        String formatted = date.format(DateTimeFormatter.ofPattern("EEEE dd/MM/yyyy", Locale.forLanguageTag("es-CO")));
-        if (formatted.isEmpty()) return formatted;
-        return Character.toUpperCase(formatted.charAt(0)) + formatted.substring(1);
+        return com.cartera.ui.util.SpanishDateFormat.formatDayAndShortDate(date);
     }
 
     private static String sanitizeFileSlug(String raw) {

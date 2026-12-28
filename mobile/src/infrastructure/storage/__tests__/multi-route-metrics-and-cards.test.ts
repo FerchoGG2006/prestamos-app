@@ -270,6 +270,16 @@ async function runMultiRouteMetricsAndCardsTests(): Promise<void> {
     'Ruta vacía debe operar en 2026-12-27'
   );
 
+  // 1b. Antes de cambiar la sesión de pello al reloj actual, Galería (cobro lunes) y pello (desembolso domingo) están pendientes
+  const pendingBeforeSwitch = localStore.getPendingSettlementsSummary(calendarSunday, 'ALL');
+  assertEqual(
+    pendingBeforeSwitch.pendingRoutesCount,
+    2,
+    'Galería (cobro $30k lunes) y pello (desembolso $100k domingo) tienen movimientos sin liquidar; ruta vacía no cuenta'
+  );
+  const pendingVaciaBefore = localStore.getPendingSettlementsSummary(calendarSunday, 'route-vacia');
+  assertEqual(pendingVaciaBefore.pendingRoutesCount, 0, 'Ruta vacía sin movimientos debe reportar 0 pendientes');
+
   // 2. Cambiar a pello y volver a Galería: NUNCA pisar la fecha 2026-12-28 de Galería
   await localStore.reconcileSessionForActiveRoute('route-pello');
   assertEqual(
@@ -322,7 +332,29 @@ async function runMultiRouteMetricsAndCardsTests(): Promise<void> {
   assertEqual(consolidated.cashAvailableInHand, 541000, 'Consolidado Base en oficina = 241k + 300k + 0');
   assertEqual(consolidated.totalAdministrativeCapital, 751000, 'Consolidado Patrimonio = 331k + 420k + 0');
 
-  console.log('✅ multi-route-metrics-and-cards.test.ts: ALL PASSED (per-route isolation + cross-date consolidated totals)');
+  // 5. Verificar resumen por período (Hoy / Ayer / 7 días / Este mes / Histórico) y liquidaciones pendientes reales
+  const todayGlobal = localStore.getCollectedSummaryForPeriod('TODAY', calendarSunday, 'ALL');
+  assertEqual(todayGlobal.amount, 30000, 'Período TODAY consolidado debe sumar $30.000 de Galería');
+  assertEqual(todayGlobal.count, 1, 'Período TODAY consolidado debe contar 1 cobro');
+
+  const todayPello = localStore.getCollectedSummaryForPeriod('TODAY', calendarSunday, 'route-pello');
+  assertEqual(todayPello.amount, 0, 'Período TODAY para pello debe ser $0');
+
+  const weekGaleria = localStore.getCollectedSummaryForPeriod('WEEK', monday, 'route-galeria');
+  assertEqual(weekGaleria.amount, 30000, 'Período WEEK para Galería (ref lunes) incluye pago del lunes');
+
+  const monthAll = localStore.getCollectedSummaryForPeriod('MONTH', monday, 'ALL');
+  assertEqual(monthAll.amount, 30000, 'Período MONTH consolidado suma pagos del mes');
+
+  const allTime = localStore.getCollectedSummaryForPeriod('ALL', calendarSunday, 'ALL');
+  assertEqual(allTime.amount, 30000, 'Período ALL consolidado suma histórico');
+
+  const pendingGaleria = localStore.getPendingSettlementsSummary(monday, 'route-galeria');
+  assertEqual(pendingGaleria.pendingRoutesCount, 1, 'Galería con abono de $30k sin liquidar debe reportar 1 pendiente');
+  const pendingVacia = localStore.getPendingSettlementsSummary(monday, 'route-vacia');
+  assertEqual(pendingVacia.pendingRoutesCount, 0, 'Ruta vacía sin movimientos debe reportar 0 pendientes');
+
+  console.log('✅ multi-route-metrics-and-cards.test.ts: ALL PASSED (per-route isolation + cross-date consolidated totals + period/settlements summary)');
 }
 
 export const multiRouteMetricsAndCardsTests = runMultiRouteMetricsAndCardsTests();

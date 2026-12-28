@@ -899,10 +899,75 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
     );
   };
 
+  const renderSummaryFilterModal = () => (
+    <Modal
+      visible={showSummaryFilterModal}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setShowSummaryFilterModal(false)}
+    >
+      <TouchableOpacity
+        style={styles.filterModalOverlay}
+        activeOpacity={1}
+        onPress={() => setShowSummaryFilterModal(false)}
+      >
+        <View style={styles.filterModalCard}>
+          <View style={styles.filterModalHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Calendar size={18} color={COLORS.primary} />
+              <Text style={styles.filterModalTitle}>Filtrar Resumen</Text>
+            </View>
+            <TouchableOpacity onPress={() => setShowSummaryFilterModal(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+              <X size={20} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.filterModalOptionsList}>
+            {[
+              { key: 'TODAY', label: 'Hoy', desc: 'Cobros y balance de la jornada de hoy' },
+              { key: 'YESTERDAY', label: 'Ayer', desc: 'Cobros consolidados del día anterior' },
+              { key: 'WEEK', label: 'Últimos 7 días', desc: 'Cobros acumulados en la última semana' },
+              { key: 'MONTH', label: 'Este mes', desc: 'Todos los cobros del mes en curso' },
+              { key: 'ALL', label: 'Histórico consolidado', desc: 'Total acumulado de toda la cartera' },
+            ].map((opt) => {
+              const isSelected = summaryPeriodFilter === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[styles.filterModalOptionItem, isSelected && styles.filterModalOptionItemSelected]}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    setSummaryPeriodFilter(opt.key as any);
+                    setShowSummaryFilterModal(false);
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.filterModalOptionLabel, isSelected && styles.filterModalOptionLabelSelected]}>
+                      {opt.label}
+                    </Text>
+                    <Text style={styles.filterModalOptionDesc}>{opt.desc}</Text>
+                  </View>
+                  {isSelected && <Check size={18} color="#2563EB" strokeWidth={2.5} />}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </TouchableOpacity>
+    </Modal>
+  );
+
   const renderAdminGeneralDashboard = () => {
     const allRoutes = localStore.getRoutes().filter((r) => r.isActive !== false);
     const allUsers = localStore.getUsers();
-    const collectedSummaryAmount = metrics.collectedToday || 0;
+    const periodSummary = localStore.getCollectedSummaryForPeriod(
+      summaryPeriodFilter,
+      todayStr,
+      selectedRouteId
+    );
+    const collectedSummaryAmount =
+      summaryPeriodFilter === 'TODAY' ? metrics.collectedToday || 0 : periodSummary.amount;
+    const settlementsSummary = localStore.getPendingSettlementsSummary(todayStr, selectedRouteId);
 
     const totalOverdueAmount = metrics.overdueTotalAmount || 0;
     const totalOverdueCount = metrics.overdueCustomersCount || 0;
@@ -1105,7 +1170,9 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
         {/* 4. RESUMEN DE HOY (GRID 2x2 MINIMALISTA) */}
         <View style={styles.adminSectionHeaderRow}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text style={styles.adminSectionTitleText}>Resumen de hoy</Text>
+            <Text style={styles.adminSectionTitleText}>
+              {summaryPeriodFilter === 'TODAY' ? 'Resumen de hoy' : `Resumen (${summaryFilterLabel})`}
+            </Text>
             <TouchableOpacity onPress={togglePrivacy} style={styles.cleanEyeBtn} activeOpacity={0.7}>
               {privacyMode ? (
                 <EyeOff size={11} color="#94A3B8" />
@@ -1114,17 +1181,21 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
               )}
             </TouchableOpacity>
           </View>
-          <View style={styles.datePickerPill}>
+          <TouchableOpacity
+            style={styles.datePickerPill}
+            activeOpacity={0.75}
+            onPress={() => setShowSummaryFilterModal(true)}
+          >
             <Calendar size={13} color={COLORS.textSecondary} style={{ marginRight: 4 }} />
-            <Text style={styles.datePickerText}>Hoy</Text>
+            <Text style={styles.datePickerText}>{summaryFilterLabel}</Text>
             <ChevronDown size={13} color={COLORS.textSecondary} style={{ marginLeft: 3 }} />
-          </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.resumenGrid}>
           {/* Fila 1 */}
           <View style={styles.resumenGridRow}>
-            {/* Tile 1: Cobrado hoy */}
+            {/* Tile 1: Cobrado hoy / período */}
             <View style={[styles.resumenTile, styles.resumenTileGreen]}>
               <View style={styles.resumenTileHeader}>
                 <View style={styles.resumenTileIconGreen}>
@@ -1147,10 +1218,14 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
               >
                 {maskIfPrivate(collectedSummaryAmount)}
               </Text>
-              <Text style={styles.resumenTileSubGreen}>
-                {metrics.expectedDailyGoal > 0
-                  ? `↑ ${metrics.progressPercentage}% vs. meta`
-                  : '● Al día'}
+              <Text style={styles.resumenTileSubGreen} numberOfLines={1}>
+                {summaryPeriodFilter === 'TODAY'
+                  ? metrics.expectedDailyGoal > 0
+                    ? `↑ ${metrics.progressPercentage}% vs. meta`
+                    : '● Al día'
+                  : periodSummary.count > 0
+                    ? `${periodSummary.count} cobro${periodSummary.count === 1 ? '' : 's'} en el período`
+                    : 'Sin cobros en el período'}
               </Text>
             </View>
 
@@ -1207,7 +1282,11 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
             </View>
 
             {/* Tile 4: Liquidaciones */}
-            <View style={[styles.resumenTile, styles.resumenTilePurple]}>
+            <TouchableOpacity
+              style={[styles.resumenTile, styles.resumenTilePurple]}
+              activeOpacity={0.78}
+              onPress={onOpenSettlement ? onOpenSettlement : onOpenDailyReport}
+            >
               <View style={styles.resumenTileHeader}>
                 <View style={styles.resumenTileIconPurple}>
                   <Receipt size={14} color="#7C3AED" />
@@ -1215,10 +1294,18 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
                 <Text style={styles.resumenTileLabel} numberOfLines={1}>Liquidaciones</Text>
               </View>
               <Text style={[styles.resumenTileAmount, { color: '#7C3AED' }]} numberOfLines={1} adjustsFontSizeToFit>
-                0 pendientes
+                {settlementsSummary.pendingRoutesCount === 1
+                  ? '1 pendiente'
+                  : `${settlementsSummary.pendingRoutesCount} pendientes`}
               </Text>
-              <Text style={styles.resumenTileSubPurple}>Sin novedades</Text>
-            </View>
+              <Text style={styles.resumenTileSubPurple} numberOfLines={1}>
+                {settlementsSummary.pastOpenRoutesCount > 0
+                  ? 'Jornada anterior abierta'
+                  : settlementsSummary.pendingRoutesCount > 0
+                    ? 'Tocar para liquidar'
+                    : 'Sin novedades'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -1384,6 +1471,7 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
             })
           )}
         </View>
+        {renderSummaryFilterModal()}
       </ScrollView>
     );
   };
@@ -2486,63 +2574,6 @@ export const TodayCollectionsView: React.FC<TodayCollectionsViewProps> = ({
       </View>
 
       {/* MODAL DE OPCIONES 360 DEL CLIENTE (Elimina la sobrecarga de 6 botones en cada tarjeta) */}
-      {/* MODAL DE FILTRADO PARA RESUMEN DE HOY / PERIODOS */}
-      <Modal
-        visible={showSummaryFilterModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowSummaryFilterModal(false)}
-      >
-        <TouchableOpacity
-          style={styles.filterModalOverlay}
-          activeOpacity={1}
-          onPress={() => setShowSummaryFilterModal(false)}
-        >
-          <View style={styles.filterModalCard}>
-            <View style={styles.filterModalHeader}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Calendar size={18} color={COLORS.primary} />
-                <Text style={styles.filterModalTitle}>Filtrar Resumen</Text>
-              </View>
-              <TouchableOpacity onPress={() => setShowSummaryFilterModal(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                <X size={20} color={COLORS.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.filterModalOptionsList}>
-              {[
-                { key: 'TODAY', label: 'Hoy', desc: 'Cobros y balance de la jornada de hoy' },
-                { key: 'YESTERDAY', label: 'Ayer', desc: 'Cobros consolidados del día anterior' },
-                { key: 'WEEK', label: 'Últimos 7 días', desc: 'Cobros acumulados en la última semana' },
-                { key: 'MONTH', label: 'Este mes', desc: 'Todos los cobros del mes en curso' },
-                { key: 'ALL', label: 'Histórico consolidado', desc: 'Total acumulado de toda la cartera' },
-              ].map((opt) => {
-                const isSelected = summaryPeriodFilter === opt.key;
-                return (
-                  <TouchableOpacity
-                    key={opt.key}
-                    style={[styles.filterModalOptionItem, isSelected && styles.filterModalOptionItemSelected]}
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      setSummaryPeriodFilter(opt.key as any);
-                      setShowSummaryFilterModal(false);
-                    }}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.filterModalOptionLabel, isSelected && styles.filterModalOptionLabelSelected]}>
-                        {opt.label}
-                      </Text>
-                      <Text style={styles.filterModalOptionDesc}>{opt.desc}</Text>
-                    </View>
-                    {isSelected && <Check size={18} color="#2563EB" strokeWidth={2.5} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
       <CustomerOptionsModal
         visible={!!optionsCustomer}
         customer={optionsCustomer}

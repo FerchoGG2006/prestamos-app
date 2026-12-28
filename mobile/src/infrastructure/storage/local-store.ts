@@ -3734,6 +3734,137 @@ class LocalStore {
     };
   }
 
+  /**
+   * Calcula el monto total cobrado y la cantidad de abonos COMPLETED para el período seleccionado
+   * en el Resumen del Dashboard Administrador (paridad exacta con `TodayCollectionsService.getCollectedAmountForPeriod`).
+   */
+  public getCollectedSummaryForPeriod(
+    period: 'TODAY' | 'YESTERDAY' | 'WEEK' | 'MONTH' | 'ALL',
+    referenceDateStr: string = getLocalTodayStr(),
+    routeIdFilter?: string
+  ): { amount: number; count: number } {
+    const filterByRoute = Boolean(routeIdFilter && routeIdFilter !== 'ALL');
+    const loanRouteById = new Map<string, string>();
+    for (const l of this.loans) {
+      loanRouteById.set(l.id, l.routeId || '');
+    }
+
+    if (period === 'TODAY') {
+      if (!filterByRoute) {
+        const activeRoutes = this.routes.filter((r) => r.isActive !== false);
+        if (activeRoutes.length > 1) {
+          const opDateByRoute = new Map<string, string>();
+          for (const rt of activeRoutes) {
+            opDateByRoute.set(rt.id, this.getOperatingDateForRoute(rt.id, referenceDateStr));
+          }
+          const fallbackRouteId = this.routes[0]?.id || '';
+          let amount = 0;
+          let count = 0;
+          for (const p of this.payments) {
+            if (p.status !== 'COMPLETED') continue;
+            const rId = loanRouteById.get(p.loanId) || fallbackRouteId;
+            const targetDate = opDateByRoute.get(rId) || referenceDateStr;
+            if ((p.createdAt || '').startsWith(targetDate)) {
+              amount += p.amountReceived || 0;
+              count += 1;
+            }
+          }
+          return { amount, count };
+        }
+      }
+      const targetDate = filterByRoute
+        ? this.getOperatingDateForRoute(routeIdFilter!, referenceDateStr)
+        : referenceDateStr;
+      let amount = 0;
+      let count = 0;
+      for (const p of this.payments) {
+        if (p.status !== 'COMPLETED') continue;
+        if (filterByRoute && !this.matchesRouteFilter(loanRouteById.get(p.loanId), routeIdFilter!)) {
+          continue;
+        }
+        if ((p.createdAt || '').startsWith(targetDate)) {
+          amount += p.amountReceived || 0;
+          count += 1;
+        }
+      }
+      return { amount, count };
+    }
+
+    let startInclusive: string | null = null;
+    let endInclusive: string | null = null;
+    if (period === 'YESTERDAY') {
+      const y = addDaysToDate(referenceDateStr, -1);
+      startInclusive = y;
+      endInclusive = y;
+    } else if (period === 'WEEK') {
+      startInclusive = addDaysToDate(referenceDateStr, -6);
+      endInclusive = referenceDateStr;
+    } else if (period === 'MONTH') {
+      startInclusive = `${referenceDateStr.slice(0, 7)}-01`;
+      endInclusive = referenceDateStr;
+    }
+
+    let amount = 0;
+    let count = 0;
+    for (const p of this.payments) {
+      if (p.status !== 'COMPLETED') continue;
+      if (filterByRoute && !this.matchesRouteFilter(loanRouteById.get(p.loanId), routeIdFilter!)) {
+        continue;
+      }
+      if (startInclusive && endInclusive) {
+        const payDate = (p.createdAt || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate)) continue;
+        if (payDate < startInclusive || payDate > endInclusive) continue;
+      }
+      amount += p.amountReceived || 0;
+      count += 1;
+    }
+    return { amount, count };
+  }
+
+  /**
+   * Cuenta las rutas activas (en alcance) cuya jornada operativa abierta tiene movimientos
+   * sin liquidar todavía (cobros, desembolsos o gastos/retiros).
+   */
+  public getPendingSettlementsSummary(
+    fallbackTodayStr: string = getLocalTodayStr(),
+    routeIdFilter?: string
+  ): {
+    pendingRoutesCount: number;
+    pastOpenRoutesCount: number;
+    totalRoutesInScope: number;
+    pendingRouteNames: string[];
+  } {
+    const calendarToday = getLocalTodayStr();
+    const filterByRoute = Boolean(routeIdFilter && routeIdFilter !== 'ALL');
+    const activeRoutes = this.routes.filter(
+      (r) => r.isActive !== false && (!filterByRoute || r.id === routeIdFilter)
+    );
+    let pendingRoutesCount = 0;
+    let pastOpenRoutesCount = 0;
+    const pendingRouteNames: string[] = [];
+
+    for (const rt of activeRoutes) {
+      const rtDate = this.getOperatingDateForRoute(rt.id, fallbackTodayStr);
+      if (this.hasSettledRouteDate(rt.id, rtDate)) continue;
+      const hasActivity = this.hasUnsettledActivityOnDate(rtDate, rt.id);
+      if (hasActivity) {
+        pendingRoutesCount += 1;
+        pendingRouteNames.push(rt.name);
+        if (rtDate < calendarToday) {
+          pastOpenRoutesCount += 1;
+        }
+      }
+    }
+
+    return {
+      pendingRoutesCount,
+      pastOpenRoutesCount,
+      totalRoutesInScope: activeRoutes.length,
+      pendingRouteNames,
+    };
+  }
+
   // --- MUTACIONES OPERATIVAS Y FINANCIERAS ---
 
   /**
