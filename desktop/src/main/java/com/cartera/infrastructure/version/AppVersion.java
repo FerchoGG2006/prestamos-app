@@ -6,9 +6,9 @@ package com.cartera.infrastructure.version;
  */
 public final class AppVersion {
 
-    public static final String CURRENT = "1.2.23";
+    public static final String CURRENT = "1.2.25";
     public static final String SHELL_VERSION = "1.2.0";
-    public static final String BUILD_DATE = "2026-12-27";
+    public static final String BUILD_DATE = "2027-01-01";
 
     private AppVersion() {}
 

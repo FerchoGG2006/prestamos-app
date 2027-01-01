@@ -75,13 +75,6 @@ public class SettlementManagementView extends VBox {
 
     private final TextField txtDelivered = new TextField("0");
     private final Label lblDifference = new Label("$ 0 (CUADRADO)");
-    private final ToggleGroup dispositionGroup = new ToggleGroup();
-    private final RadioButton rbKeepInRoute = new RadioButton("Dejar en la ruta (base para mañana / sábado)");
-    private final RadioButton rbWithdrawToOffice = new RadioButton("Retirar a oficina central (diario o corte)");
-    private final TextField txtWithdrawToOffice = new TextField("0");
-    private final Label lblTomorrowBasePreview = new Label("Base de inicio automática para mañana: $ 0");
-    private final VBox dispositionBox = new VBox(8);
-    private final HBox withdrawInputRow = new HBox(10);
     private final CheckBox chkPayrollDeduction = new CheckBox("Imputar faltante como Descuento de Nómina al Cobrador");
     private final TextField txtPayrollAmount = new TextField("0");
     private final ComboBox<String> cmbPayrollReason = new ComboBox<>();
@@ -379,7 +372,6 @@ public class SettlementManagementView extends VBox {
         grid.add(createFieldBox("Observaciones de Auditoría", txtJustification), 0, 1, 2, 1);
 
         buildDenominationPanel();
-        buildDispositionPanel();
         buildPayrollPanel();
 
         tpDenomination = new TitledPane("Conteo de billetes y monedas (opcional)", denominationPanel);
@@ -415,55 +407,8 @@ public class SettlementManagementView extends VBox {
 
         actionBox.getChildren().addAll(btnCopyWhatsAppReport, btnSendWhatsAppReport, btnCloseSettlement);
 
-        card.getChildren().addAll(cardHeader, grid, dispositionBox, tpDenomination, tpPayroll, lblFeedback, actionBox);
+        card.getChildren().addAll(cardHeader, grid, tpDenomination, tpPayroll, lblFeedback, actionBox);
         scrollableContent.getChildren().add(card);
-    }
-
-    private void buildDispositionPanel() {
-        dispositionBox.setStyle("-fx-background-color: #f0fdf4; -fx-padding: 12 14; -fx-background-radius: 8; -fx-border-color: #bbf7d0; -fx-border-radius: 8;");
-        Label title = new Label("Destino del Efectivo Base al Cerrar (la papelería se gestiona aparte)");
-        title.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #166534;");
-
-        rbKeepInRoute.setToggleGroup(dispositionGroup);
-        rbWithdrawToOffice.setToggleGroup(dispositionGroup);
-        rbKeepInRoute.setSelected(true);
-        rbKeepInRoute.setStyle("-fx-font-weight: bold; -fx-text-fill: #14532d;");
-        rbWithdrawToOffice.setStyle("-fx-font-weight: bold; -fx-text-fill: #1d4ed8;");
-
-        HBox radioRow = new HBox(20, rbKeepInRoute, rbWithdrawToOffice);
-        radioRow.setAlignment(Pos.CENTER_LEFT);
-
-        txtWithdrawToOffice.getStyleClass().add("search-field");
-        txtWithdrawToOffice.setPrefWidth(180);
-        txtWithdrawToOffice.setPromptText("Monto a retirar ($)");
-        txtWithdrawToOffice.textProperty().addListener((o, oldV, newV) -> updateTomorrowBasePreview());
-
-        Button btnWithdrawAll = new Button("Retirar todo");
-        btnWithdrawAll.getStyleClass().add("btn-secondary");
-        btnWithdrawAll.setStyle("-fx-font-size: 11px; -fx-padding: 5 10;");
-        btnWithdrawAll.setOnAction(e -> {
-            BigDecimal available = parseDeliveredOrExpected();
-            txtWithdrawToOffice.setText(available.toPlainString());
-            updateTomorrowBasePreview();
-        });
-
-        withdrawInputRow.setAlignment(Pos.CENTER_LEFT);
-        withdrawInputRow.getChildren().setAll(new Label("Monto a retirar ($):"), txtWithdrawToOffice, btnWithdrawAll);
-        withdrawInputRow.setVisible(false);
-        withdrawInputRow.setManaged(false);
-
-        dispositionGroup.selectedToggleProperty().addListener((obs, oldT, newT) -> {
-            boolean isWithdraw = newT == rbWithdrawToOffice;
-            withdrawInputRow.setVisible(isWithdraw);
-            withdrawInputRow.setManaged(isWithdraw);
-            if (isWithdraw && currentSummary != null && parseWithdrawToOffice().compareTo(BigDecimal.ZERO) == 0) {
-                txtWithdrawToOffice.setText(parseDeliveredOrExpected().toPlainString());
-            }
-            updateTomorrowBasePreview();
-        });
-
-        lblTomorrowBasePreview.setStyle("-fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
-        dispositionBox.getChildren().setAll(title, radioRow, withdrawInputRow, lblTomorrowBasePreview);
     }
 
     private BigDecimal parseDeliveredOrExpected() {
@@ -476,39 +421,6 @@ public class SettlementManagementView extends VBox {
         return currentSummary != null && currentSummary.netExpectedCash() != null
                 ? currentSummary.netExpectedCash()
                 : BigDecimal.ZERO;
-    }
-
-    private BigDecimal parseWithdrawToOffice() {
-        if (!rbWithdrawToOffice.isSelected()) {
-            return BigDecimal.ZERO;
-        }
-        try {
-            BigDecimal parsed = CurrencyInputUtil.parseAmount(txtWithdrawToOffice.getText());
-            return parsed != null && parsed.compareTo(BigDecimal.ZERO) > 0 ? parsed : BigDecimal.ZERO;
-        } catch (Exception ignored) {
-            return BigDecimal.ZERO;
-        }
-    }
-
-    private BigDecimal parseWithdrawToOfficeStrict() {
-        if (!rbWithdrawToOffice.isSelected()) {
-            return BigDecimal.ZERO;
-        }
-        String raw = txtWithdrawToOffice.getText();
-        if (raw == null || raw.isBlank()) {
-            return BigDecimal.ZERO;
-        }
-        try {
-            BigDecimal parsed = CurrencyInputUtil.parseAmount(raw);
-            if (parsed.compareTo(BigDecimal.ZERO) < 0) {
-                throw new IllegalArgumentException("El monto a retirar a oficina no puede ser negativo.");
-            }
-            return parsed;
-        } catch (IllegalArgumentException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new IllegalArgumentException("Monto inválido en 'Monto a retirar a oficina'. Ingrese pesos enteros.");
-        }
     }
 
     private BigDecimal parseOpeningBaseStrict() {
@@ -527,13 +439,6 @@ public class SettlementManagementView extends VBox {
         } catch (Exception ex) {
             throw new IllegalArgumentException("Monto inválido en 'Base de inicio'. Ingrese pesos enteros.");
         }
-    }
-
-    private void updateTomorrowBasePreview() {
-        BigDecimal currentAvailable = parseDeliveredOrExpected();
-        BigDecimal withdraw = parseWithdrawToOffice();
-        BigDecimal tomorrowBase = currentAvailable.subtract(withdraw).max(BigDecimal.ZERO);
-        lblTomorrowBasePreview.setText("Base de inicio automática que quedará para mañana: " + CURRENCY.format(tomorrowBase));
     }
 
     private void buildDenominationPanel() {
@@ -986,7 +891,6 @@ public class SettlementManagementView extends VBox {
         if (currentDelivered.compareTo(BigDecimal.ZERO) == 0 || currentDelivered.compareTo(prevExpected) == 0) {
             txtDelivered.setText(currentSummary.netExpectedCash().toPlainString());
         }
-        updateTomorrowBasePreview();
         updateDifference();
     }
 
@@ -999,7 +903,7 @@ public class SettlementManagementView extends VBox {
         BigDecimal signedNet = summary.signedNetCashFlow() != null ? summary.signedNetCashFlow() : summary.netExpectedCash();
         lblDisbursedToday.setText(CURRENCY.format(disbursed));
         if (withdrawn.compareTo(BigDecimal.ZERO) > 0) {
-            lblDisbursedSub.setText("Préstamos/renov. · Avances oficina: " + CURRENCY.format(withdrawn));
+            lblDisbursedSub.setText("Préstamos/renov. · Recaudo a oficina: " + CURRENCY.format(withdrawn));
         } else {
             lblDisbursedSub.setText("Préstamos y renovaciones en efectivo");
         }
@@ -1013,7 +917,7 @@ public class SettlementManagementView extends VBox {
             }
         } else {
             String formula = "Cobrado hoy + Base de inicio − Gastos de ruta − Salidas en efectivo"
-                    + (withdrawn.compareTo(BigDecimal.ZERO) > 0 ? " − Avances a oficina" : "");
+                    + (withdrawn.compareTo(BigDecimal.ZERO) > 0 ? " − Recaudo a oficina" : "");
             lblNetSubtitle.setText(formula);
             lblNetSubtitle.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
             if (cardNetExpected != null) {
@@ -1075,7 +979,6 @@ public class SettlementManagementView extends VBox {
             lblStatusBadge.setStyle("-fx-padding: 3 10; -fx-background-radius: 12; -fx-font-weight: bold; -fx-font-size: 11px; -fx-background-color: #ecfdf5; -fx-text-fill: #047857; -fx-border-color: #a7f3d0; -fx-border-radius: 12;");
             setExpenseButtonsDisabled(true);
             txtOpeningBase.setDisable(true);
-            dispositionBox.setDisable(true);
             txtDelivered.setDisable(true);
             txtJustification.setDisable(true);
             btnCloseSettlement.setDisable(true);
@@ -1101,9 +1004,6 @@ public class SettlementManagementView extends VBox {
             lblStatusBadge.setStyle("-fx-padding: 3 10; -fx-background-radius: 12; -fx-font-weight: bold; -fx-font-size: 11px; -fx-background-color: #eff6ff; -fx-text-fill: #2563eb; -fx-border-color: #bfdbfe; -fx-border-radius: 12;");
             setExpenseButtonsDisabled(false);
             txtOpeningBase.setDisable(false);
-            dispositionBox.setDisable(false);
-            rbKeepInRoute.setSelected(true);
-            txtWithdrawToOffice.setText("0");
             txtDelivered.setDisable(false);
             txtJustification.setDisable(false);
             txtJustification.clear();
@@ -1130,7 +1030,6 @@ public class SettlementManagementView extends VBox {
             txtDelivered.setText(currentSummary.netExpectedCash().toPlainString());
         }
 
-        updateTomorrowBasePreview();
         updateDifference();
 
         List<DailySettlementEntity> history = settlementRepository.findAll().stream()
@@ -1160,7 +1059,6 @@ public class SettlementManagementView extends VBox {
             BigDecimal netExpected = currentSummary != null ? currentSummary.netExpectedCash() : BigDecimal.ZERO;
             BigDecimal diff = delivered.subtract(netExpected);
             renderDifferenceBadge(diff, false);
-            updateTomorrowBasePreview();
         } catch (Exception ex) {
             lblDifference.setText("Monto entregado inválido");
             lblDifference.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #dc2626;");
@@ -1259,7 +1157,6 @@ public class SettlementManagementView extends VBox {
                 throw new IllegalArgumentException("Monto inválido en 'Efectivo Físico Entregado'. Ingrese pesos enteros.");
             }
             BigDecimal openingBase = parseOpeningBaseStrict();
-            BigDecimal withdrawToOffice = parseWithdrawToOfficeStrict();
             String justification = txtJustification.getText();
 
             BigDecimal payrollAmount = BigDecimal.ZERO;
@@ -1288,7 +1185,6 @@ public class SettlementManagementView extends VBox {
                     sessionId,
                     delivered,
                     openingBase,
-                    withdrawToOffice,
                     payrollAmount,
                     payrollReason,
                     justification,
@@ -1499,8 +1395,6 @@ public class SettlementManagementView extends VBox {
             denomSb.append("• *Total Físico Contado:* ").append(CURRENCY.format(grandTotal)).append("\n");
         }
 
-        BigDecimal withdraw = parseWithdrawToOffice();
-        BigDecimal tomorrowBase = parseDeliveredOrExpected().subtract(withdraw).max(BigDecimal.ZERO);
         String msg = com.cartera.ui.util.WhatsAppReceiptUtil.generateDailySettlementMessage(
                 null,
                 routeName,
@@ -1517,8 +1411,7 @@ public class SettlementManagementView extends VBox {
                 currentSummary.isClosed(),
                 currentSummary.settlement() != null ? currentSummary.settlement().getActualCollection() : null,
                 currentSummary.settlement() != null ? currentSummary.settlement().getCashDifference() : null,
-                withdraw,
-                tomorrowBase,
+                parseDeliveredOrExpected(),
                 currentSummary.settlement() != null ? currentSummary.settlement().getDifferenceJustification() : null,
                 denomSb.toString()
         );

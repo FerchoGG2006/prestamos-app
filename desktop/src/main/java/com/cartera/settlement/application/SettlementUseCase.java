@@ -450,8 +450,13 @@ public class SettlementUseCase {
                 .filter(l -> !"ANULADO".equalsIgnoreCase(l.getStatus()) && !"CANCELLED".equalsIgnoreCase(l.getStatus()))
                 .collect(java.util.stream.Collectors.toMap(LoanEntity::getId, l -> l, (a, b) -> a));
 
-        BigDecimal balance = BigDecimal.ZERO;
-        if (routeRepository != null) {
+        // El arqueo sellado ya incluye los recaudos y las diferencias de esa jornada.
+        var previous = sessionRepository.findFirstByRouteIdAndSessionDateLessThanAndStatusInOrderBySessionDateDescClosedAtDesc(
+                targetRoute, dateStr, List.of("CERRADA", "CERRADO"));
+        var closing = previous.flatMap(session -> settlementRepository.findBySessionId(session.getId()));
+        String closedDate = previous.map(CollectionSessionEntity::getSessionDate).orElse("");
+        BigDecimal balance = closing.map(DailySettlementEntity::getActualCollection).orElse(BigDecimal.ZERO);
+        if (closing.isEmpty() && routeRepository != null) {
             var optRoute = routeRepository.findById(targetRoute);
             if (optRoute.isPresent() && optRoute.get().getInitialCashBase() != null
                     && optRoute.get().getInitialCashBase().signum() > 0) {
@@ -484,6 +489,14 @@ public class SettlementUseCase {
             String movDate = (m.getCreatedAt() != null && m.getCreatedAt().length() >= 10)
                     ? m.getCreatedAt().substring(0, 10)
                     : "";
+            if (closing.isPresent() && movDate.compareTo(closedDate) <= 0) {
+                // Los retiros de cierres antiguos se registraban después del conteo.
+                if (movDate.equals(closedDate) && isOfficeWithdrawalCategory(cat)
+                        && closing.get().getId().equals(m.getReferenceId()) && isOutflowMovement(m.getMovementType())) {
+                    balance = balance.subtract(m.getAmount());
+                }
+                continue;
+            }
             boolean isBeforeDay = !movDate.isEmpty() && movDate.compareTo(dateStr) < 0;
             boolean isTodayInjection = movDate.equals(dateStr) && isCapitalInjectionCategory(cat);
             if (!isBeforeDay && !isTodayInjection) {
@@ -871,38 +884,17 @@ public class SettlementUseCase {
             String justification,
             String authorUserId
     ) {
-        return closeSettlement(sessionId, actualDelivered, openingRouteBase, BigDecimal.ZERO,
-                payrollDeductionAmount, payrollDeductionReason, justification, authorUserId);
-    }
-
-    @Transactional
-    public DailySettlementEntity closeSettlement(
-            String sessionId,
-            BigDecimal actualDelivered,
-            BigDecimal openingRouteBase,
-            BigDecimal withdrawToOfficeAmount,
-            BigDecimal payrollDeductionAmount,
-            String payrollDeductionReason,
-            String justification,
-            String authorUserId
-    ) {
         var actor = access.manager();
         if (actualDelivered == null || actualDelivered.signum() < 0
                 || (openingRouteBase != null && openingRouteBase.signum() < 0)
-                || (withdrawToOfficeAmount != null && withdrawToOfficeAmount.signum() < 0)
                 || (payrollDeductionAmount != null && payrollDeductionAmount.signum() < 0))
             throw new IllegalArgumentException("Los valores de liquidación no pueden ser negativos.");
         BigDecimal safeOpeningBase = openingRouteBase != null ? openingRouteBase : BigDecimal.ZERO;
-        BigDecimal safeWithdrawToOffice = withdrawToOfficeAmount != null ? withdrawToOfficeAmount : BigDecimal.ZERO;
         BigDecimal safePayroll = payrollDeductionAmount != null ? payrollDeductionAmount : BigDecimal.ZERO;
         if (new com.cartera.domain.money.Money(actualDelivered).amount().compareTo(actualDelivered) != 0
                 || new com.cartera.domain.money.Money(safeOpeningBase).amount().compareTo(safeOpeningBase) != 0
-                || new com.cartera.domain.money.Money(safeWithdrawToOffice).amount().compareTo(safeWithdrawToOffice) != 0
                 || new com.cartera.domain.money.Money(safePayroll).amount().compareTo(safePayroll) != 0) {
             throw new IllegalArgumentException("Todos los montos de liquidación deben ingresarse en pesos enteros sin centavos.");
-        }
-        if (safeWithdrawToOffice.compareTo(actualDelivered) > 0) {
-            throw new IllegalArgumentException("El retiro a oficina no puede superar el efectivo disponible/entregado en la liquidación ($ " + actualDelivered.toPlainString() + ").");
         }
         CollectionSessionEntity session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new IllegalArgumentException("No se encontró la sesión de cobranza con ID: " + sessionId));
@@ -981,13 +973,7 @@ public class SettlementUseCase {
             if (fullJustification.length() > 0) {
                 fullJustification.append(" | ");
             }
-            fullJustification.append("Avances oficina: ").append(CURRENCY.format(withdrawnToOfficeToday));
-        }
-        if (safeWithdrawToOffice.compareTo(BigDecimal.ZERO) > 0) {
-            if (fullJustification.length() > 0) {
-                fullJustification.append(" | ");
-            }
-            fullJustification.append("Retiro a oficina: ").append(CURRENCY.format(safeWithdrawToOffice));
+            fullJustification.append("Recaudo a oficina: ").append(CURRENCY.format(withdrawnToOfficeToday));
         }
         if (justification != null && !justification.isBlank()) {
             if (fullJustification.length() > 0) {
@@ -1047,35 +1033,6 @@ public class SettlementUseCase {
                 nowTime
         );
         settlementRepository.save(settlement);
-
-        // Si el administrador eligió retirar efectivo a oficina central al cerrar, registrar el egreso en la fecha liquidada
-        if (safeWithdrawToOffice.compareTo(BigDecimal.ZERO) > 0) {
-            CashMovementEntity withdrawMovement = new CashMovementEntity(
-                    UUID.randomUUID().toString(),
-                    resolveExistingRouteId(session.getRouteId(), collectorId),
-                    actor.userId(),
-                    sessionId,
-                    "EGRESO",
-                    "RECAUDO_OFICINA",
-                    safeWithdrawToOffice,
-                    settlement.getId(),
-                    "Retiro a oficina al cierre de liquidación (" + sessionDate + ")",
-                    sessionDate + "T23:59:00"
-            );
-            cashMovementRepository.save(withdrawMovement);
-
-            auditLogRepository.save(new AuditLogEntity(
-                    UUID.randomUUID().toString(),
-                    actor.userId(),
-                    "CASH_MOVEMENT",
-                    withdrawMovement.getId(),
-                    "RETIRO_OFICINA_CIERRE",
-                    null,
-                    "Retiro a oficina al cierre: " + CURRENCY.format(safeWithdrawToOffice),
-                    "Destino del efectivo base al cerrar liquidación diaria",
-                    nowTime
-            ));
-        }
 
         // Actualizar sesión
         session.setStatus("CERRADA");

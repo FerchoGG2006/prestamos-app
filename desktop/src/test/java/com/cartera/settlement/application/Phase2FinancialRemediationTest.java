@@ -194,13 +194,11 @@ class Phase2FinancialRemediationTest {
         assertMoney("10000", summary.routeExpenses());
         assertMoney("40000", summary.netExpectedCash());
 
-        // Retiro a oficina mayor al efectivo entregado debe rechazarse
-        assertThrows(IllegalArgumentException.class, () -> settlementUseCase.closeSettlement(
-                summary.sessionId(), bd("40000"), bd("50000"), bd("999999"), BigDecimal.ZERO, null, null, "usr-admin-1"));
-
         // Cerrar con base manual $50.000 -> neto esperado $40.000, entregado $40.000, diff $0
         settlementUseCase.closeSettlement(
-                summary.sessionId(), bd("40000"), bd("50000"), BigDecimal.ZERO, BigDecimal.ZERO, null, null, "usr-admin-1");
+                summary.sessionId(), bd("40000"), bd("50000"), BigDecimal.ZERO, null, null, "usr-admin-1");
+
+        assertMoney("40000", settlementUseCase.computeAutomaticOpeningRouteBase(colA, pastDay.plusDays(1)));
 
         // Al recargar con autoOpeningBase=$0, el cierre inmutable DEBE conservar expected=$40.000 (NO mostrar sobrante falso!)
         var reloaded = settlementUseCase.previewDaySummary(colA, pastDay, BigDecimal.ZERO);

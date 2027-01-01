@@ -6,7 +6,13 @@ import java.util.List;
 import java.util.Optional;
 
 public interface CustomerRepository extends JpaRepository<CustomerEntity, String> {
-    Optional<CustomerEntity> findByDocumentNumber(String documentNumber);
+    List<CustomerEntity> findAllByDocumentNumber(String documentNumber);
+
+    default Optional<CustomerEntity> findByDocumentNumber(String documentNumber) {
+        if (documentNumber == null) return Optional.empty();
+        return findAllByDocumentNumber(documentNumber).stream().findFirst();
+    }
+
     List<CustomerEntity> findByRouteId(String routeId);
     List<CustomerEntity> findByFullNameContainingIgnoreCaseOrDocumentNumberContaining(String name, String doc);
 }

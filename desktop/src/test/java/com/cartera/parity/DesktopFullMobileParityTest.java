@@ -546,7 +546,6 @@ class DesktopFullMobileParityTest {
                 true,
                 new BigDecimal("280000"),
                 BigDecimal.ZERO,
-                BigDecimal.ZERO,
                 new BigDecimal("280000"),
                 "Todo cuadrado",
                 ""

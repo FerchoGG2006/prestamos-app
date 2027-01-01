@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -73,14 +75,23 @@ public class CreateCustomerUseCase {
         }
 
         String docTrimmed = cmd.documentNumber().trim();
-        if (customerRepository.findByDocumentNumber(docTrimmed).isPresent()) {
-            throw new IllegalArgumentException("Ya existe un cliente registrado con el documento " + docTrimmed);
+        String normalizedDoc = docTrimmed.replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+        String resolvedRouteId = cmd.routeId() != null && !cmd.routeId().isBlank() ? cmd.routeId().trim() : null;
+        List<CustomerEntity> sameRouteCustomers = resolvedRouteId != null
+                ? customerRepository.findByRouteId(resolvedRouteId)
+                : customerRepository.findAll().stream()
+                        .filter(c -> c.getRouteId() == null || c.getRouteId().isBlank())
+                        .toList();
+        boolean duplicateInRoute = sameRouteCustomers.stream()
+                .anyMatch(c -> c.getDocumentNumber() != null
+                        && c.getDocumentNumber().trim().replaceAll("\\s+", "").toUpperCase(Locale.ROOT).equals(normalizedDoc));
+        if (duplicateInRoute) {
+            throw new IllegalArgumentException("Ya existe un cliente registrado en esta ruta con el documento " + docTrimmed);
         }
 
         String id = UUID.randomUUID().toString();
         String now = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
 
-        String resolvedRouteId = cmd.routeId() != null && !cmd.routeId().isBlank() ? cmd.routeId().trim() : null;
         String resolvedCollectorId = cmd.collectorId() != null && !cmd.collectorId().isBlank() ? cmd.collectorId().trim() : null;
         String resolvedAuthorId = cmd.authorUserId() != null && !cmd.authorUserId().isBlank()
                 ? cmd.authorUserId().trim()

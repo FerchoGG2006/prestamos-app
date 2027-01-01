@@ -15,7 +15,7 @@ public class CustomerEntity {
     @Column(name = "full_name", nullable = false)
     private String fullName;
 
-    @Column(name = "document_number", nullable = false, unique = true)
+    @Column(name = "document_number", nullable = false)
     private String documentNumber;
 
     @Column(name = "phone", nullable = false)

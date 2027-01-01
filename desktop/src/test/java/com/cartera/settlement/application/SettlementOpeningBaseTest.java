@@ -130,6 +130,32 @@ class SettlementOpeningBaseTest {
     }
 
     @Test
+    void nextOpeningUsesCountedCashAcrossSkippedDaysAndAddsNewFunding() {
+        String collector = "usr-col-1";
+        LocalDate day = LocalDate.of(2026, 12, 16);
+        BigDecimal base = new BigDecimal("300000");
+        var summary = settlementUseCase.getOrCreateDaySummary(collector, day, base);
+        var counted = new BigDecimal("290000");
+        var closed = settlementUseCase.closeSettlement(summary.sessionId(), counted, base,
+                BigDecimal.ZERO, null, "Faltante documentado", "usr-admin-1");
+        LocalDate next = day.plusDays(3);
+        assertEquals(0, counted.compareTo(settlementUseCase.resolveOpeningRouteBase(collector, next)));
+
+        cashMovementRepository.save(new CashMovementEntity(UUID.randomUUID().toString(),
+                "route-norte", collector, null, "INGRESO", "INYECCION_CAPITAL",
+                new BigDecimal("20000"), null, "Fondeo", next + "T07:00:00"));
+        assertEquals(0, new BigDecimal("310000").compareTo(
+                settlementUseCase.resolveOpeningRouteBase(collector, next)));
+
+        // Compatibilidad con retiros asociados a liquidaciones antiguas.
+        cashMovementRepository.save(new CashMovementEntity(UUID.randomUUID().toString(),
+                "route-norte", collector, summary.sessionId(), "EGRESO", "RECAUDO_OFICINA",
+                new BigDecimal("50000"), closed.getId(), "Retiro histórico", day + "T23:59:00"));
+        assertEquals(0, new BigDecimal("260000").compareTo(
+                settlementUseCase.resolveOpeningRouteBase(collector, next)));
+    }
+
+    @Test
     void openingRouteBaseSubtractsRouteExpensesAccurately() {
         LocalDate testDate = LocalDate.of(2026, 12, 3);
         String dateStr = testDate.format(DateTimeFormatter.ISO_LOCAL_DATE);
@@ -218,7 +244,7 @@ class SettlementOpeningBaseTest {
     }
 
     @Test
-    void automaticOpeningBaseExcludesPaperworkAndReflectsClosingWithdrawal() {
+    void automaticOpeningBaseExcludesPaperworkAndSubtractsRecaudoOnce() {
         String collectorId = "usr-col-1";
         LocalDate day1 = LocalDate.of(2026, 12, 10);
         LocalDate day2 = LocalDate.of(2026, 12, 11);
@@ -262,22 +288,28 @@ class SettlementOpeningBaseTest {
         assertEquals(0, baselineBefore.add(new BigDecimal("80000")).compareTo(day2AutoBase),
                 "La base automática del Día 2 debe excluir los $15.000 de papelería");
 
-        // En Día 2, cerrar con retiro a oficina de $50.000 -> Día 3 baja exactamente $50.000
+        cashMovementRepository.save(new CashMovementEntity(
+                UUID.randomUUID().toString(), "route-norte", collectorId, null,
+                "EGRESO", "RECAUDO_OFICINA", new BigDecimal("50000"), null,
+                "Recaudo antes del cierre", day2 + "T15:00:00"));
         var day2Summary = settlementUseCase.getOrCreateDaySummary(collectorId, day2, day2AutoBase);
+        assertEquals(0, new BigDecimal("50000").compareTo(day2Summary.withdrawnToOfficeToday()));
+        assertEquals(0, day2AutoBase.subtract(new BigDecimal("50000")).compareTo(day2Summary.netExpectedCash()));
+        long movements = cashMovementRepository.count();
         settlementUseCase.closeSettlement(
                 day2Summary.sessionId(),
                 day2Summary.netExpectedCash(),
                 day2AutoBase,
-                new BigDecimal("50000"),
                 BigDecimal.ZERO,
                 null,
                 null,
                 "usr-admin-1"
         );
 
+        assertEquals(movements, cashMovementRepository.count());
         BigDecimal day3AutoBase = settlementUseCase.computeAutomaticOpeningRouteBase(collectorId, day3);
         assertEquals(0, day2AutoBase.subtract(new BigDecimal("50000")).compareTo(day3AutoBase),
-                "Retirar $50.000 al cierre debe bajar exactamente $50.000 la base automática de mañana");
+                "El recaudo de $50.000 debe bajar exactamente $50.000 la base automática de mañana");
     }
 
     @Test
@@ -363,7 +395,7 @@ class SettlementOpeningBaseTest {
         var summary = settlementUseCase.getOrCreateDaySummary(collectorId, today, openingBase);
         var closed = settlementUseCase.closeSettlement(
                 summary.sessionId(), new BigDecimal("8000"), openingBase,
-                BigDecimal.ZERO, BigDecimal.ZERO, null, null, "usr-admin-1"
+                BigDecimal.ZERO, null, null, "usr-admin-1"
         );
         assertEquals(0, new BigDecimal("8000").compareTo(closed.getExpectedCollection()));
         assertEquals(0, BigDecimal.ZERO.compareTo(closed.getCashDifference()));

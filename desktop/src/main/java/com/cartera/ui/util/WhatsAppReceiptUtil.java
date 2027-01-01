@@ -190,7 +190,6 @@ public final class WhatsAppReceiptUtil {
             boolean isClosed,
             BigDecimal actualDelivered,
             BigDecimal cashDifference,
-            BigDecimal withdrawToOffice,
             BigDecimal projectedTomorrowBase,
             String notes,
             String denominationsBlock
@@ -200,7 +199,7 @@ public final class WhatsAppReceiptUtil {
                 totalCollected, collectedInCash, collectedDigitally,
                 openingRouteBase, routeExpenses, BigDecimal.ZERO, BigDecimal.ZERO,
                 netExpectedCash, isClosed, actualDelivered, cashDifference,
-                withdrawToOffice, projectedTomorrowBase, notes, denominationsBlock
+                projectedTomorrowBase, notes, denominationsBlock
         );
     }
 
@@ -220,7 +219,6 @@ public final class WhatsAppReceiptUtil {
             boolean isClosed,
             BigDecimal actualDelivered,
             BigDecimal cashDifference,
-            BigDecimal withdrawToOffice,
             BigDecimal projectedTomorrowBase,
             String notes,
             String denominationsBlock
@@ -240,7 +238,7 @@ public final class WhatsAppReceiptUtil {
             sb.append("Salidas / Desembolsos: -").append(formatCurrencyPlain(disbursedToday)).append("\n");
         }
         if (withdrawnToOfficeToday != null && withdrawnToOfficeToday.compareTo(BigDecimal.ZERO) > 0) {
-            sb.append("Avances a oficina: -").append(formatCurrencyPlain(withdrawnToOfficeToday)).append("\n");
+            sb.append("Recaudo a oficina: -").append(formatCurrencyPlain(withdrawnToOfficeToday)).append("\n");
         }
         sb.append("*A entregar:* ").append(formatCurrencyPlain(netExpectedCash));
         if (isClosed && actualDelivered != null) {
@@ -250,11 +248,8 @@ public final class WhatsAppReceiptUtil {
             }
             sb.append(")");
         }
-        if (withdrawToOffice != null && withdrawToOffice.compareTo(BigDecimal.ZERO) > 0) {
-            sb.append("\nRetiro a oficina: ").append(formatCurrencyPlain(withdrawToOffice));
-        }
         if (projectedTomorrowBase != null && !isClosed) {
-            sb.append("\nBase mañana: ").append(formatCurrencyPlain(projectedTomorrowBase));
+            sb.append("\nBase próxima jornada: ").append(formatCurrencyPlain(projectedTomorrowBase));
         }
         if (notes != null && !notes.isBlank()) {
             sb.append("\nObs: ").append(notes.trim());

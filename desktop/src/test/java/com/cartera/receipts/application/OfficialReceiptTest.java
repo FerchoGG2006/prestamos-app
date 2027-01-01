@@ -122,7 +122,7 @@ class OfficialReceiptTest {
                 new BigDecimal("450000"), new BigDecimal("380000"), new BigDecimal("70000"),
                 new BigDecimal("200000"), new BigDecimal("20000"), new BigDecimal("410000"),
                 true, new BigDecimal("410000"), BigDecimal.ZERO,
-                BigDecimal.ZERO, new BigDecimal("410000"), "", ""
+                new BigDecimal("410000"), "", ""
         );
         assertFalse(cuadre.contains("━━━━━━━━━━"));
         assertTrue(cuadre.split("\n").length <= 9);

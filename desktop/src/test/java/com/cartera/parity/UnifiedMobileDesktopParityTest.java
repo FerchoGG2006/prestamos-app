@@ -365,7 +365,6 @@ class UnifiedMobileDesktopParityTest {
                 new BigDecimal("50000"),
                 new BigDecimal("50000"),
                 BigDecimal.ZERO,
-                BigDecimal.ZERO,
                 null,
                 "Cuadre exacto",
                 "usr-adm-022"

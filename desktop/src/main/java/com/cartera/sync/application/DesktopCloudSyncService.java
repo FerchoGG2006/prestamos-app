@@ -1087,8 +1087,12 @@ public class DesktopCloudSyncService {
             // 3. Clientes (incluyendo orden de visita order_index)
             boolean preserveLocalCustomerOrder = !resetLocalOperationalData && isSettingFlagTrue(KEY_CUSTOMER_ORDER_DIRTY);
             Set<String> validCustomerIds = new HashSet<>();
-            Set<String> usedDocs = new HashSet<>();
-            customerRepository.findAll().forEach(c -> usedDocs.add(c.getDocumentNumber()));
+            Set<String> usedRouteDocs = new HashSet<>();
+            customerRepository.findAll().forEach(c -> {
+                String cRoute = c.getRouteId() == null ? "" : c.getRouteId().trim();
+                String cDoc = c.getDocumentNumber() == null ? "" : c.getDocumentNumber().trim().replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+                usedRouteDocs.add(cRoute + "|" + cDoc);
+            });
             for (JsonNode c : remoteCustomers) {
                 String cid = c.path("id").asText();
                 if (cid.isBlank()) continue;
@@ -1096,13 +1100,15 @@ public class DesktopCloudSyncService {
 
                 String rawDoc = c.path("document_number").asText("").trim();
                 String doc = rawDoc.isBlank() ? cid : rawDoc;
-                Optional<CustomerEntity> existingById = customerRepository.findById(cid);
-                if (existingById.isEmpty() && usedDocs.contains(doc)) {
-                    doc = doc + "-" + cid.substring(Math.max(0, cid.length() - 4));
-                }
-                usedDocs.add(doc);
-
                 String rid = nullIfInvalid(c.path("route_id").asText(null), validRouteIds);
+                String routeKey = (rid == null ? "" : rid.trim()) + "|" + doc.trim().replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+                Optional<CustomerEntity> existingById = customerRepository.findById(cid);
+                if (existingById.isEmpty() && usedRouteDocs.contains(routeKey)) {
+                    doc = doc + "-" + cid.substring(Math.max(0, cid.length() - 4));
+                    routeKey = (rid == null ? "" : rid.trim()) + "|" + doc.trim().replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+                }
+                usedRouteDocs.add(routeKey);
+
                 String colId = nullIfInvalid(c.path("assigned_collector_id").asText(null), validUserIds);
                 int remoteOrderIndex = c.has("order_index") && !c.path("order_index").isNull()
                         ? c.path("order_index").asInt(0) : 0;

@@ -114,7 +114,22 @@ public class CreditHistoryService {
         if (documentNumber == null || documentNumber.isBlank()) {
             return Optional.empty();
         }
-        return customerRepository.findByDocumentNumber(documentNumber.trim())
+        List<CustomerEntity> matches = customerRepository.findAllByDocumentNumber(documentNumber.trim());
+        var session = com.cartera.infrastructure.security.UserSessionContext.getSession().orElse(null);
+        if (session != null && session.isCollector()) {
+            String selectedRoute = com.cartera.infrastructure.security.UserSessionContext.getSelectedRouteId();
+            matches = matches.stream()
+                    .filter(c -> {
+                        if (selectedRoute != null && !"ALL".equalsIgnoreCase(selectedRoute)) {
+                            return selectedRoute.equalsIgnoreCase(c.getRouteId())
+                                    || (c.getCollectorId() != null && session.userId().equalsIgnoreCase(c.getCollectorId()));
+                        }
+                        return c.getCollectorId() != null && session.userId().equalsIgnoreCase(c.getCollectorId());
+                    })
+                    .toList();
+        }
+        return matches.stream()
+                .findFirst()
                 .map(this::buildReportForCustomer);
     }
 

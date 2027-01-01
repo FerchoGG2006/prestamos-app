@@ -342,7 +342,12 @@ public class MobileSyncProcessorService {
                     try {
                         String id = textOrDefault(c, "id", "cust-" + UUID.randomUUID().toString().substring(0, 8));
                         String doc = textOrDefault(c, "documentNumber", textOrDefault(c, "documentId", "DOC-" + id));
-                        if (customerRepository.findById(id).isEmpty() && customerRepository.findByDocumentNumber(doc).isEmpty()) {
+                        String resolvedRouteId = normalizeRouteId(textOrDefault(c, "routeId", packageRouteId));
+                        String normalizedDoc = doc.trim().replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
+                        boolean existsInRoute = customerRepository.findByRouteId(resolvedRouteId).stream()
+                                .anyMatch(ex -> ex.getDocumentNumber() != null
+                                        && ex.getDocumentNumber().trim().replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT).equals(normalizedDoc));
+                        if (customerRepository.findById(id).isEmpty() && !existsInRoute) {
                             CustomerEntity ce = new CustomerEntity(
                                     id,
                                     textOrDefault(c, "fullName", "Cliente Móvil"),
@@ -356,7 +361,7 @@ public class MobileSyncProcessorService {
                                     textOrDefault(c, "businessName", null),
                                     textOrDefault(c, "notes", "Creado desde ruta móvil"),
                                     customerStatus(textOrDefault(c, "status", "ACTIVO")),
-                                    normalizeRouteId(textOrDefault(c, "routeId", packageRouteId)),
+                                    resolvedRouteId,
                                     textOrDefault(c, "collectorId", textOrDefault(c,"assignedCollectorId",packageCollectorId)),
                                     textOrDefault(c, "createdAt", opDateStr)
                             );

@@ -324,6 +324,7 @@ public class CreateLoanDialog extends Stage {
         txtNewFullName.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
         txtNewDoc.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
         txtNewPhone.textProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
+        cmbNewCustomerRoute.valueProperty().addListener((o, ov, nv) -> checkPotentialDuplicateCustomers());
         boxNewCustomer.getChildren().setAll(lblNewTitle, txtNewFullName, rowDocPhone, duplicateAlertBox, rowAddrNeigh, txtNewBusiness, cmbNewCustomerRoute);
         boxNewCustomer.setVisible(false);
         boxNewCustomer.setManaged(false);
@@ -677,9 +678,40 @@ public class CreateLoanDialog extends Stage {
             return;
         }
 
+        var sessionOpt = UserSessionContext.getSession();
+        boolean isCollector = sessionOpt.map(UserSession::isCollector).orElse(false);
+        String collectorId = sessionOpt.map(UserSession::userId).orElse(null);
+        String activeRoute = UserSessionContext.getSelectedRouteId();
+        boolean hasSpecificActiveRoute = activeRoute != null
+                && !"ALL".equalsIgnoreCase(activeRoute)
+                && !"NONE".equalsIgnoreCase(activeRoute);
+        String pickedRouteId = cmbNewCustomerRoute.getValue() != null ? cmbNewCustomerRoute.getValue().getId() : null;
+        String strictRouteId = isCollector
+                ? (hasSpecificActiveRoute ? activeRoute : null)
+                : (hasSpecificActiveRoute ? (pickedRouteId != null ? pickedRouteId : activeRoute) : null);
+        boolean showRouteName = !isCollector && strictRouteId == null;
+        Map<String, String> routeNamesById = new HashMap<>();
+        if (showRouteName && routeRepository != null) {
+            for (RouteEntity r : routeRepository.findAll()) {
+                routeNamesById.put(r.getId(), r.getName() != null ? r.getName() : r.getId());
+            }
+        }
+
+        List<CustomerEntity> listToCheck = customerRepository.findAll().stream()
+                .filter(c -> {
+                    if (strictRouteId != null && !strictRouteId.isBlank()) {
+                        return strictRouteId.equalsIgnoreCase(c.getRouteId());
+                    }
+                    if (isCollector) {
+                        return collectorId != null && collectorId.equalsIgnoreCase(c.getCollectorId());
+                    }
+                    return true;
+                })
+                .toList();
+
         List<CustomerEntity> matches = new ArrayList<>();
         Map<String, String> reasonMap = new HashMap<>();
-        for (CustomerEntity c : customerRepository.findAll()) {
+        for (CustomerEntity c : listToCheck) {
             List<String> reasons = new ArrayList<>();
             if (normDoc.length() >= 5 && normDoc.equals(digitsOnly(c.getDocumentNumber()))) {
                 reasons.add("Misma cédula");
@@ -692,7 +724,11 @@ public class CreateLoanDialog extends Stage {
             }
             if (!reasons.isEmpty()) {
                 matches.add(c);
-                reasonMap.put(c.getId(), String.join(" • ", reasons));
+                String reasonTxt = String.join(" • ", reasons);
+                if (showRouteName && c.getRouteId() != null && routeNamesById.containsKey(c.getRouteId())) {
+                    reasonTxt += " · " + routeNamesById.get(c.getRouteId());
+                }
+                reasonMap.put(c.getId(), reasonTxt);
             }
         }
         if (matches.isEmpty()) {
