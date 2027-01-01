@@ -692,7 +692,7 @@ export function formatShortCuadreWhatsApp(ctx: ShortCuadreContext): string {
     `*A entregar:* ${formatCOPPlain(ctx.cashToHandOver)}${ctx.isSealed ? ` (Entregado ${formatCOPPlain(ctx.cashHandedOver)} · Dif ${formatCOPPlain(ctx.cashDifference)})` : ''}`,
   ];
   if ((ctx.withdrawnToOffice || 0) > 0) {
-    lines.push(`Retiro a oficina: ${formatCOPPlain(ctx.withdrawnToOffice || 0)}`);
+    lines.push(`Recaudo a oficina: ${formatCOPPlain(ctx.withdrawnToOffice || 0)}`);
   }
   if (ctx.visitedCount !== undefined && ctx.expectedCount !== undefined && ctx.expectedCount > 0) {
     lines.push(`Visitados: ${ctx.visitedCount}/${ctx.expectedCount} · Mora: ${ctx.overdueCustomersCount} (${formatCOPPlain(ctx.overdueTotalAmount)})`);

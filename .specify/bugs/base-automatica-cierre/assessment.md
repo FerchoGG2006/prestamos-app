@@ -9,3 +9,5 @@ SettlementUseCase descuenta recaudos del día pero admite crear otro egreso al s
 
 ## Corrección y pruebas
 Eliminar el selector y el segundo retiro. Arrastrar el último cierre por ruta, preservar retiros históricos y movimientos posteriores. Verificar recaudo, papelería y base manual con pruebas de integración. La captura móvil sirve como referencia para JavaFX.
+
+Ampliación a móvil y web por petición expresa. SettlementModal y local-store permiten duplicar el recaudo. Comprobar retiros parciales, totales y base separada de papelería.

@@ -370,6 +370,9 @@ async function testCaso2SettlementOpeningBase(): Promise<void> {
   assertEqual(st2A.collectedPlusBase || 0, 225000, '2A Settlement collectedPlusBase');
   assertEqual(st2A.cashDifference, 0, '2A Settlement cuadre exacto ($0 diferencia)');
 
+  assertEqual(localStore.getDailyRouteMetrics(addDaysToDate(todayStr, 1), routeId).openingRouteBase || 0,
+    225000, '2A La base manual más efectivo cobrado pasa al día siguiente');
+
   // Escenario 2B (jornada limpia con préstamo y gasto):
   // $175.000 cobrado + $50.000 base - $95.000 desembolso neto ($100k - $5k papelería) - $10.000 gasolina = $120.000
   const day2B = '2026-11-23';
@@ -449,7 +452,7 @@ async function testCaso2SettlementOpeningBase(): Promise<void> {
   assertEqual(st2B.cashDifference, 0, '2B Settlement cuadre exacto ($120.000 -> $0 diferencia)');
 }
 
-async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
+async function testSpec010AutomaticOpeningBaseAndRecaudo(): Promise<void> {
   const day1 = '2026-11-23';
   const day2 = '2026-11-24';
   const day3 = '2026-11-25';
@@ -546,11 +549,10 @@ async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
   assertEqual(mDay1.cashAvailableInHand, 245000, '010 Día 1 Efectivo base');
   assertEqual(mDay1.paperworkAvailableBalance || 0, 15000, '010 Día 1 Papelería aparte');
 
-  // Cierre Día 1 DEJANDO EN RUTA (withdrawToOfficeAmount = 0):
+  // Cierre del día 1 sin recaudo.
   // Efectivo físico en bolsillo = ($175.000 + $380.000) - $285.000 - $10.000 = $260.000
   const stDay1 = await localStore.closeDailySettlement({
     cashHandedOver: 260000,
-    withdrawToOfficeAmount: 0,
     routeId,
     collectorId: 'col-1',
   });
@@ -559,6 +561,7 @@ async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
 
   // 2. DÍA 2 (HERENCIA AUTOMÁTICA SOLO EFECTIVO BASE, PAPELERÍA $15.000 APARTE):
   // Base de inicio automática debe ser EXACTAMENTE $245.000 (NO $260.000!)
+  await localStore.renewCollectionDayAfterSettlement(day2, { routeId, collectorId: 'col-1' });
   const mDay2Morning = localStore.getDailyRouteMetrics(day2, routeId);
   assertEqual(mDay2Morning.openingRouteBase || 0, 245000, '010 Día 2 Base inicio = $245k (SOLO efectivo base, papelería aparte)');
   assertEqual(mDay2Morning.paperworkAvailableBalance || 0, 15000, '010 Día 2 Papelería sigue intacta aparte');
@@ -575,24 +578,31 @@ async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
   assertEqual(mDay2AfterPay.openingRouteBase || 0, 245000, '010 Día 2 Base inicio sigue en $245k tras cobrar cuota');
   assertEqual(mDay2AfterPay.cashAvailableInHand, 345000, '010 Día 2 Efectivo base tras cobrar $100k');
 
+  await localStore.recordRecaudoWithdrawal({
+    amount: 295000, routeId, authorizedBy: 'usr-admin-1', todayStr: day2,
+  });
+  const beforeClose = localStore.getCashMovements().length;
   const stDay2 = await localStore.closeDailySettlement({
-    cashHandedOver: 345000, // $100k cobrado + $245k base inicio
-    withdrawToOfficeAmount: 295000,
+    cashHandedOver: 50000,
     routeId,
     collectorId: 'col-1',
   });
   assertEqual(stDay2.cashDifference, 0, '010 Día 2 cuadre exacto');
-  assertEqual(stDay2.withdrawnToOffice || 0, 295000, '010 Día 2 retiro parcial $295k');
+  assertEqual(stDay2.withdrawnToOffice || 0, 0, 'El cierre no retira otra vez');
+  assertEqual(localStore.getCashMovements().length, beforeClose, 'Sin movimiento duplicado');
 
   // 3. DÍA 3: Debe amanecer automáticamente en $50.000 ($345k - $295k), y papelería $15k intacta!
+  await localStore.renewCollectionDayAfterSettlement(day3, { routeId, collectorId: 'col-1' });
   const mDay3 = localStore.getDailyRouteMetrics(day3, routeId);
   assertEqual(mDay3.openingRouteBase || 0, 50000, '010 Día 3 Base inicio automática = $50k tras retiro parcial');
   assertEqual(mDay3.paperworkAvailableBalance || 0, 15000, '010 Día 3 Papelería sigue intacta aparte');
 
   // 4. RETIRO TOTAL DIARIO ($50.000) -> DÍA 4 amanece en $0 -> Inyección $60.000 sube Base inicio a $60.000
+  await localStore.recordRecaudoWithdrawal({
+    amount: 50000, routeId, authorizedBy: 'usr-admin-1', todayStr: day3,
+  });
   const stDay3 = await localStore.closeDailySettlement({
-    cashHandedOver: 50000,
-    withdrawToOfficeAmount: 50000,
+    cashHandedOver: 0,
     routeId,
     collectorId: 'col-1',
   });
@@ -609,6 +619,12 @@ async function testSpec010AutomaticOpeningBaseAndDispositions(): Promise<void> {
     todayStr: day4,
   });
   const mDay4AfterInj = localStore.getDailyRouteMetrics(day4, routeId);
+  await localStore.renewCollectionDayAfterSettlement(day4, { routeId, collectorId: 'col-1' });
+  await localStore.closeDailySettlement({
+    cashHandedOver: 59000, differenceJustification: 'Faltante verificado', routeId, collectorId: 'col-1',
+  });
+  assertEqual(localStore.getDailyRouteMetrics(addDaysToDate(day4, 2), routeId).openingRouteBase || 0,
+    59000, 'El arqueo con diferencia se conserva al saltar una jornada');
   assertEqual(mDay4AfterInj.openingRouteBase || 0, 60000, '010 Día 4 Base inicio sube a $60k tras inyección');
 }
 
@@ -713,7 +729,7 @@ async function testCollectorSettlementColdReloadImmutabilityAndCloudReconciliati
     todayStr: calToday,
   });
 
-  // 1) Cierre desde vista cobrador (Opción A: sin withdrawToOfficeAmount -> KEEP_IN_ROUTE)
+  // Cierre desde vista de cobrador tras recaudo.
   const settled = await localStore.closeDailySettlement({
     cashHandedOver: 227000,
     routeId: routeA,
@@ -828,7 +844,7 @@ export const paperworkAndSettlementTests = (async () => {
   await testCaso1BAnd1C();
   await testCaso1DDisabledAndHistoricalImmutability();
   await testCaso2SettlementOpeningBase();
-  await testSpec010AutomaticOpeningBaseAndDispositions();
+  await testSpec010AutomaticOpeningBaseAndRecaudo();
   await testCollectorSettlementColdReloadImmutabilityAndCloudReconciliation();
   console.log('✅ Test Spec 008 + Spec 010 + Regresión Cierre Inmutable/Recarga superado al 100%');
 })();

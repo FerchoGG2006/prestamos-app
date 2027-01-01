@@ -25,7 +25,10 @@ import {
   getUpcomingWeekdayDate,
   validateAgreedFirstDueDate,
 } from '../../core/domain/calculator';
-import { findPotentialDuplicateCustomers } from '../../core/utils/customer-duplicates';
+import {
+  findPotentialDuplicateCustomers,
+  scopeCustomersByRoute,
+} from '../../core/utils/customer-duplicates';
 import { COLORS, FONT_FAMILY } from '../theme/colors';
 import { localStore } from '../../infrastructure/storage/local-store';
 import { supabaseSyncService } from '../../infrastructure/sync/supabase-client';
@@ -249,16 +252,39 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
 
   const firstDueDateStr = isFixedDate ? fixedDueDateStr : agreedFirstDueDateStr;
 
+  const fallbackRouteId = availableRoutes[0]?.id || '';
+  const strictDuplicateRouteId = isCollector
+    ? defaultRouteId && defaultRouteId !== 'ALL'
+      ? defaultRouteId
+      : selectedRouteId || fallbackRouteId
+    : defaultRouteId && defaultRouteId !== 'ALL'
+    ? defaultRouteId
+    : '';
+  const showCrossRouteDuplicateBadge = !isCollector && !strictDuplicateRouteId;
+
   const potentialDuplicates = useMemo(() => {
     if (customerMode !== 'NEW') return [];
-    const allCustomers = localStore.getCustomers();
-    return findPotentialDuplicateCustomers(allCustomers, {
+    const scopedCustomers = scopeCustomersByRoute(
+      localStore.getCustomers(),
+      strictDuplicateRouteId || 'ALL',
+      fallbackRouteId
+    );
+    return findPotentialDuplicateCustomers(scopedCustomers, {
       fullName,
       documentNumber,
       phone,
       whatsappPhone,
     });
-  }, [customerMode, fullName, documentNumber, phone, whatsappPhone, customers]);
+  }, [
+    customerMode,
+    fullName,
+    documentNumber,
+    phone,
+    whatsappPhone,
+    customers,
+    strictDuplicateRouteId,
+    fallbackRouteId,
+  ]);
 
   const effectiveInterestRate = Math.max(0, (parseFloat(interestPercentStr.replace(',', '.')) || 0) / 100);
   const summary =
@@ -530,6 +556,18 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
         targetCustomerId = createdCustomer.id;
         targetRouteId = selectedRouteId;
         targetCollectorId = createdCustomer.assignedCollectorId;
+      } else {
+        const existingCustomer =
+          customers.find((c) => c.id === targetCustomerId) ||
+          localStore.getCustomers().find((c) => c.id === targetCustomerId);
+        if (existingCustomer) {
+          const existingRouteId = existingCustomer.routeId || fallbackRouteId;
+          if (isCollector && strictDuplicateRouteId && existingRouteId !== strictDuplicateRouteId) {
+            throw new Error('El cliente seleccionado pertenece a otra ruta.');
+          }
+          targetRouteId = existingRouteId || undefined;
+          targetCollectorId = existingCustomer.assignedCollectorId;
+        }
       }
 
       if (!withLoan) {
@@ -1018,7 +1056,11 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                     <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
                       Posible cliente ya registrado ({potentialDuplicates.length})
                     </Text>
-                    {potentialDuplicates.slice(0, 3).map((dup) => (
+                    {potentialDuplicates.slice(0, 3).map((dup) => {
+                      const dupRouteName = showCrossRouteDuplicateBadge
+                        ? localStore.getRouteDisplayName(dup.customer.routeId || fallbackRouteId)
+                        : '';
+                      return (
                       <View
                         key={dup.customer.id}
                         style={{
@@ -1040,6 +1082,7 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                           </Text>
                           <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#64748B' }} numberOfLines={1}>
                             {dup.reasons.join(' • ')} · CC {dup.customer.documentNumber || 'S/D'}
+                            {dupRouteName ? ` · ${dupRouteName}` : ''}
                           </Text>
                         </View>
                         {!dup.isArchived ? (
@@ -1051,6 +1094,9 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                               borderRadius: 7,
                             }}
                             onPress={() => {
+                              if (dup.customer.routeId) {
+                                setSelectedRouteId(dup.customer.routeId);
+                              }
                               setCustomerMode('EXISTING');
                               setSelectedCustomerId(dup.customer.id);
                               setCustomerSearch('');
@@ -1071,6 +1117,9 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                             onPress={async () => {
                               try {
                                 await localStore.reactivateCustomer(dup.customer.id, 'ADMIN');
+                                if (dup.customer.routeId) {
+                                  setSelectedRouteId(dup.customer.routeId);
+                                }
                                 setCustomerMode('EXISTING');
                                 setSelectedCustomerId(dup.customer.id);
                                 setCustomerSearch('');
@@ -1090,7 +1139,8 @@ export const NewLoanModal: React.FC<NewLoanModalProps> = ({
                           </Text>
                         )}
                       </View>
-                    ))}
+                      );
+                    })}
                   </View>
                 )}
 

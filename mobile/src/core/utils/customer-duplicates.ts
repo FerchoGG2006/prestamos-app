@@ -70,6 +70,29 @@ function namesLookSimilar(inputName: string, existingName: string): boolean {
 }
 
 /**
+ * Normaliza una cédula/documento quitando espacios y pasando a mayúsculas para comparar
+ * unicidad dentro de la misma ruta (ej. "324 4659777" coincide con "3244659777").
+ */
+export function normalizeDocumentKey(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/\s+/g, '').toUpperCase();
+}
+
+/**
+ * Filtra clientes pertenecientes a una ruta específica.
+ * Si routeId está vacío o es 'ALL', devuelve la lista completa.
+ */
+export function scopeCustomersByRoute(
+  allCustomers: Customer[],
+  routeId?: string,
+  fallbackRouteId?: string
+): Customer[] {
+  const cleanRoute = (routeId || '').trim();
+  if (!cleanRoute || cleanRoute === 'ALL') return allCustomers;
+  return allCustomers.filter((c) => (c.routeId || fallbackRouteId || '') === cleanRoute);
+}
+
+/**
  * Detecta posibles clientes duplicados (activos o archivados) por cédula, teléfono o nombre similar.
  */
 export function findPotentialDuplicateCustomers(

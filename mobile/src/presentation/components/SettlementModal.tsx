@@ -75,8 +75,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const [cashHandedOverStr, setCashHandedOverStr] = useState('0');
   const [openingRouteBaseStr, setOpeningRouteBaseStr] = useState('0');
   const [openingBaseSavedFlash, setOpeningBaseSavedFlash] = useState(false);
-  const [closingDisposition, setClosingDisposition] = useState<'KEEP_IN_ROUTE' | 'WITHDRAW_TO_OFFICE'>('KEEP_IN_ROUTE');
-  const [withdrawAmountStr, setWithdrawAmountStr] = useState('');
   const [justification, setJustification] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showImportPanel, setShowImportPanel] = useState(false);
@@ -97,18 +95,9 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const disbursedToday = metrics.disbursedToday || 0;
   const recaudoRetiradoToday = metrics.recaudoRetiradoToday || 0;
   const paperworkGeneratedToday = metrics.paperworkGeneratedToday || 0;
-  const paperworkAvailableBalance = metrics.paperworkAvailableBalance || 0;
   const autoOpeningRouteBase = metrics.autoOpeningRouteBase ?? metrics.openingRouteBase ?? 0;
   const openingRouteBase = parseInt(openingRouteBaseStr.replace(/\D/g, ''), 10) || 0;
   const isManualOpeningOverride = openingRouteBase !== autoOpeningRouteBase;
-  const maxOperationalWithdraw = Math.max(0, metrics.cashAvailableInHand);
-  const withdrawToOfficeAmount =
-    closingDisposition === 'WITHDRAW_TO_OFFICE'
-      ? (parseInt(withdrawAmountStr.replace(/\D/g, ''), 10) || 0)
-      : 0;
-  const isWithdrawOverBase =
-    closingDisposition === 'WITHDRAW_TO_OFFICE' && withdrawToOfficeAmount > maxOperationalWithdraw;
-  const remainingBaseForTomorrow = Math.max(0, maxOperationalWithdraw - withdrawToOfficeAmount);
   const reconciliation = calculateDailyCashReconciliation({
     collectedCash,
     openingRouteBase,
@@ -152,8 +141,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       const initialOpening = metrics.openingRouteBase || 0;
       setOpeningRouteBaseStr(initialOpening > 0 ? String(initialOpening) : '0');
       setOpeningBaseSavedFlash(false);
-      setClosingDisposition('KEEP_IN_ROUTE');
-      setWithdrawAmountStr('');
       setJustification('');
       setShowImportPanel(false);
       setImportJsonText('');
@@ -241,13 +228,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       setSettledRecord(displayedSettledRecord);
       return;
     }
-    if (isWithdrawOverBase) {
-      Alert.alert(
-        'Retiro supera la base disponible',
-        `Solo puedes retirar hasta ${formatCOP(maxOperationalWithdraw)} del efectivo base de la ruta (la papelería se retira aparte).`
-      );
-      return;
-    }
     if (cashDifference !== 0 && !justification.trim() && !deductPayroll) {
       Alert.alert(
         'Justificación Requerida',
@@ -265,7 +245,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       const settlement = await localStore.closeDailySettlement({
         cashHandedOver,
         openingRouteBase: isManualOpeningOverride ? openingRouteBase : undefined,
-        withdrawToOfficeAmount,
         differenceJustification: justification.trim() || undefined,
         payrollDeductionAmount: payrollNum,
         payrollDeductionReason: deductPayroll ? payrollReason : undefined,
@@ -524,7 +503,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       cashDifference: diff,
       withdrawnToOffice: st
         ? Math.max(st.withdrawnToOffice || 0, dayMetrics.recaudoRetiradoToday || 0)
-        : withdrawToOfficeAmount,
+        : dayMetrics.recaudoRetiradoToday || 0,
       overdueCustomersCount: dayMetrics.overdueCustomersCount,
       overdueTotalAmount: dayMetrics.overdueTotalAmount,
       visitedCount: dayMetrics.visitedCustomersCount,
@@ -723,14 +702,12 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     </Text>
                   </View>
 
-                  <View style={styles.receiptRow}>
-                    <Text style={styles.receiptLabel}>Destino Base Cierre:</Text>
-                    <Text style={[styles.receiptValueBold, { color: (displayedSettledRecord.withdrawnToOffice || 0) > 0 ? '#1D4ED8' : '#15803D' }]}>
-                      {(displayedSettledRecord.withdrawnToOffice || 0) > 0
-                        ? `Retirado ${formatCOP(displayedSettledRecord.withdrawnToOffice || 0)}`
-                        : 'Queda en ruta para mañana'}
-                    </Text>
-                  </View>
+                  {(displayedSettledRecord.withdrawnToOffice || 0) > 0 && (
+                    <View style={styles.receiptRow}>
+                      <Text style={styles.receiptLabel}>Retiro histórico al cierre</Text>
+                      <Text style={styles.receiptValueBold}>{formatCOP(displayedSettledRecord.withdrawnToOffice || 0)}</Text>
+                    </View>
+                  )}
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Diferencia Arqueo:</Text>
@@ -985,7 +962,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   ]}
                 >
                   <Text style={[styles.splitLabel, { color: '#1d4ed8' }]}>
-                    (-) AVANCES OFICINA
+                    (-) RECAUDO A OFICINA
                   </Text>
                   <Text
                     style={[styles.splitValue, { color: '#1d4ed8' }]}
@@ -1251,175 +1228,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   />
                 </View>
               )}
-            </View>
-
-            {/* 3B. DESTINO DEL EFECTIVO BASE AL CERRAR (DEJAR PARA MAÑANA / SÁBADO VS RETIRAR A OFICINA) */}
-            <View style={[styles.reconciliationCard, { marginTop: 12 }]}>
-              <Text style={styles.cardHeaderTitle}>Destino del Efectivo al Cerrar</Text>
-              <Text style={{ fontSize: 11.5, color: COLORS.textSecondary, marginBottom: 10, lineHeight: 16 }}>
-                Elige si la plata queda en la ruta como base de mañana (o acumulada hasta el sábado) o si retiras todo o una parte a la oficina.
-              </Text>
-
-              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-                <TouchableOpacity
-                  style={{
-                    flex: 1,
-                    paddingVertical: 10,
-                    paddingHorizontal: 10,
-                    borderRadius: 12,
-                    borderWidth: 1.5,
-                    borderColor: closingDisposition === 'KEEP_IN_ROUTE' ? '#16A34A' : '#CBD5E1',
-                    backgroundColor: closingDisposition === 'KEEP_IN_ROUTE' ? '#F0FDF4' : '#F8FAFC',
-                  }}
-                  activeOpacity={0.8}
-                  onPress={() => setClosingDisposition('KEEP_IN_ROUTE')}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '800',
-                      color: closingDisposition === 'KEEP_IN_ROUTE' ? '#166534' : '#475569',
-                    }}
-                  >
-                    Dejar en la ruta
-                  </Text>
-                  <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
-                    Queda de base mañana / sábado
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={{
-                    flex: 1,
-                    paddingVertical: 10,
-                    paddingHorizontal: 10,
-                    borderRadius: 12,
-                    borderWidth: 1.5,
-                    borderColor: closingDisposition === 'WITHDRAW_TO_OFFICE' ? '#2563EB' : '#CBD5E1',
-                    backgroundColor: closingDisposition === 'WITHDRAW_TO_OFFICE' ? '#EFF6FF' : '#F8FAFC',
-                  }}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    setClosingDisposition('WITHDRAW_TO_OFFICE');
-                    if (!withdrawAmountStr && maxOperationalWithdraw > 0) {
-                      setWithdrawAmountStr(String(maxOperationalWithdraw));
-                    }
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '800',
-                      color: closingDisposition === 'WITHDRAW_TO_OFFICE' ? '#1D4ED8' : '#475569',
-                    }}
-                  >
-                    Retirar a oficina
-                  </Text>
-                  <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
-                    Retiro diario o corte semanal
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {closingDisposition === 'WITHDRAW_TO_OFFICE' && (
-                <View style={{ marginBottom: 10 }}>
-                  <View style={styles.filledAmountBlock}>
-                    <Text style={styles.floatingInternalLabel}>
-                      VALOR A RETIRAR A OFICINA CENTRAL ($ COP)
-                    </Text>
-                    <TextInput
-                      style={styles.input}
-                      keyboardType="numeric"
-                      value={withdrawToOfficeAmount > 0 ? withdrawToOfficeAmount.toLocaleString('es-CO') : ''}
-                      onChangeText={(val) => setWithdrawAmountStr(val.replace(/\D/g, ''))}
-                      placeholder="0"
-                      placeholderTextColor={COLORS.textMuted}
-                    />
-                  </View>
-
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                    <TouchableOpacity
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                        borderRadius: 999,
-                        backgroundColor: '#EFF6FF',
-                        borderWidth: 1,
-                        borderColor: '#93C5FD',
-                      }}
-                      onPress={() => setWithdrawAmountStr(String(maxOperationalWithdraw))}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#1D4ED8' }}>
-                        Retirar todo ({formatCOP(maxOperationalWithdraw)})
-                      </Text>
-                    </TouchableOpacity>
-                    {maxOperationalWithdraw > 50000 && (
-                      <TouchableOpacity
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 6,
-                          borderRadius: 999,
-                          backgroundColor: '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: '#CBD5E1',
-                        }}
-                        onPress={() => setWithdrawAmountStr(String(maxOperationalWithdraw - 50000))}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
-                          Dejar $50.000
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                    {maxOperationalWithdraw > 100000 && (
-                      <TouchableOpacity
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 6,
-                          borderRadius: 999,
-                          backgroundColor: '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: '#CBD5E1',
-                        }}
-                        onPress={() => setWithdrawAmountStr(String(maxOperationalWithdraw - 100000))}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
-                          Dejar $100.000
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-
-                  {isWithdrawOverBase && (
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: COLORS.danger, marginTop: 6 }}>
-                      El monto supera el efectivo base disponible ({formatCOP(maxOperationalWithdraw)}).
-                    </Text>
-                  )}
-                </View>
-              )}
-
-              <View
-                style={{
-                  backgroundColor: '#F8FAFC',
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: '#E2E8F0',
-                  padding: 10,
-                }}
-              >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>
-                    Base de inicio automática para mañana:
-                  </Text>
-                  <Text style={{ fontSize: 14, fontWeight: '900', color: '#15803D' }}>
-                    {formatCOP(remainingBaseForTomorrow)}
-                  </Text>
-                </View>
-                {paperworkAvailableBalance > 0 && (
-                  <Text style={{ fontSize: 10.5, color: '#6D28D9', marginTop: 4 }}>
-                    La papelería disponible ({formatCOP(paperworkAvailableBalance)}) se mantiene aparte en Mis Recaudos → Papelería.
-                  </Text>
-                )}
-              </View>
             </View>
 
             {/* 4. TICKET DE CIERRE DIARIO Y PUENTE OFFLINE-FIRST */}

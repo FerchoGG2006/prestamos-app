@@ -235,6 +235,7 @@ export interface DailySettlement {
   cashHandedOver: number;           // Efectivo físicamente entregado en caja
   cashDifference: number;           // collectedCash - cashHandedOver
   differenceJustification?: string; // Obligatoria si cashDifference != 0
+  openingAdjustment?: number;      // Ajuste de apertura por base manual y diferencia del arqueo
   closingDisposition?: 'KEEP_IN_ROUTE' | 'WITHDRAW_TO_OFFICE'; // Destino del efectivo al cerrar
   withdrawnToOffice?: number;       // Monto retirado a oficina central al cerrar (baja base de mañana)
 

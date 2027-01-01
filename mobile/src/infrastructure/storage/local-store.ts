@@ -3563,13 +3563,19 @@ class LocalStore {
       cashAvailableInHand + collectedDigitalToday + paperworkAvailableBalance;
     // Base de inicio automática del día (SOLO efectivo base, dejando la papelería aparte):
     // Saldo de efectivo base con el que amaneció la ruta hoy + inyecciones de capital de hoy.
+    // Los recaudos ya están en el saldo. Solo trasladar ajustes de cierres anteriores de esta ruta.
+    const priorAdjustments = this.settlements.reduce((sum, st) =>
+      st.status === 'SETTLED' && st.date < todayStr &&
+      (!filterByRoute || st.routeId === routeIdFilter)
+        ? sum + (st.openingAdjustment ?? 0)
+        : sum, 0);
     const autoOpeningRouteBase = Math.max(
       0,
       cashAvailableInHand -
         collectedCashToday +
         capitalOutToday +
         expensesToday +
-        recaudoRetiradoToday
+        recaudoRetiradoToday + priorAdjustments
     );
     const manualOpeningBase = this.getManualSessionOpeningBase(
       todayStr,
@@ -4036,14 +4042,22 @@ class LocalStore {
     if (!params.fullName.trim() || !params.documentNumber.trim()) {
       throw new Error('El nombre completo y la cédula son obligatorios');
     }
-    const duplicate = this.customers.find(
-      (c) => c.documentNumber.trim() === params.documentNumber.trim()
-    );
+    const fallbackRouteId = this.routes[0]?.id || '';
+    const effectiveRouteId = params.routeId || fallbackRouteId;
+    const normalizedDoc = params.documentNumber.trim().replace(/\s+/g, '').toUpperCase();
+    const duplicate = this.customers.find((c) => {
+      const existingRouteId = c.routeId || fallbackRouteId;
+      return (
+        existingRouteId === effectiveRouteId &&
+        c.documentNumber.trim().replace(/\s+/g, '').toUpperCase() === normalizedDoc
+      );
+    });
     if (duplicate) {
-      throw new Error(`Ya existe un cliente registrado con la cédula ${params.documentNumber}`);
+      throw new Error(
+        `Ya existe un cliente registrado en esta ruta con la cédula ${params.documentNumber}`
+      );
     }
 
-    const effectiveRouteId = params.routeId || this.routes[0]?.id || '';
     const routeObj = this.routes.find((r) => r.id === effectiveRouteId);
     const effectiveCollectorId =
       params.collectorId ||
@@ -4056,7 +4070,7 @@ class LocalStore {
         ? params.orderIndex
         : existingRouteCustomersCount + 1;
 
-    const customerId = `cust-${Date.now()}`;
+    const customerId = `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newCustomer: Customer = {
       id: customerId,
       fullName: params.fullName.trim(),
@@ -4575,7 +4589,17 @@ class LocalStore {
 
     const loanId = `loan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const loanNumber = this.getNextLoanNumber();
-    const routeId = params.routeId || customer.routeId || this.routes[0]?.id || '';
+    const customerRouteId = customer.routeId || this.routes[0]?.id || '';
+    if (
+      params.callerRole === 'COBRADOR' &&
+      params.routeId &&
+      params.routeId !== 'ALL' &&
+      customerRouteId &&
+      params.routeId !== customerRouteId
+    ) {
+      throw new Error('No puedes otorgar un crédito a un cliente asignado a otra ruta.');
+    }
+    const routeId = params.routeId || customerRouteId;
     const collectorId =
       params.collectorId ||
       customer.assignedCollectorId ||
@@ -5852,7 +5876,6 @@ class LocalStore {
   public async closeDailySettlement(params: {
     cashHandedOver: number;
     openingRouteBase?: number;
-    withdrawToOfficeAmount?: number;
     differenceJustification?: string;
     auditedBy?: string;
     payrollDeductionAmount?: number;
@@ -5910,14 +5933,6 @@ class LocalStore {
       params.openingRouteBase !== undefined
         ? Math.max(0, Math.round(params.openingRouteBase))
         : (metrics.openingRouteBase || 0);
-
-    const requestedWithdraw = Math.max(0, Math.round(params.withdrawToOfficeAmount || 0));
-    const maxOperationalWithdraw = Math.max(0, metrics.cashAvailableInHand);
-    if (requestedWithdraw > maxOperationalWithdraw) {
-      throw new Error(
-        `El retiro a oficina ($${requestedWithdraw.toLocaleString('es-CO')}) supera el efectivo base disponible en la ruta ($${maxOperationalWithdraw.toLocaleString('es-CO')}).`
-      );
-    }
 
     const reconciliation = calculateDailyCashReconciliation({
       collectedCash,
@@ -6000,22 +6015,6 @@ class LocalStore {
     }
 
     const settlementId = `set-${Date.now()}`;
-    if (requestedWithdraw > 0) {
-      const closingWithdrawMov: CashMovement = {
-        id: `csm-rec-close-${Date.now()}`,
-        routeId: targetRouteId,
-        collectorId: params.auditedBy || targetCollectorId,
-        sessionId: session.id,
-        type: 'EXPENSE',
-        category: 'RECAUDO_OFICINA',
-        amount: requestedWithdraw,
-        referenceId: settlementId,
-        description: `Retiro a oficina al cierre de liquidación (${session.date})`,
-        createdAt: `${session.date}T23:59:00`,
-      };
-      this.cashMovements.unshift(closingWithdrawMov);
-    }
-
     const settlement: DailySettlement = {
       id: settlementId,
       sessionId: session.id,
@@ -6043,8 +6042,11 @@ class LocalStore {
       cashHandedOver: params.cashHandedOver,
       cashDifference,
       differenceJustification: justificationText.trim() || undefined,
-      closingDisposition: requestedWithdraw > 0 ? 'WITHDRAW_TO_OFFICE' : 'KEEP_IN_ROUTE',
-      withdrawnToOffice: requestedWithdraw,
+      closingDisposition: 'KEEP_IN_ROUTE',
+      withdrawnToOffice: 0,
+      // Al cambiar de fecha el acumulado incluye los pagos digitales. Excluirlos de la base física.
+      openingAdjustment: openingRouteBase - (metrics.autoOpeningRouteBase ?? openingRouteBase)
+        - cashDifference - collectedTransfers,
       status: 'SETTLED',
       settledAt: new Date().toISOString(),
       auditedBy: params.auditedBy,

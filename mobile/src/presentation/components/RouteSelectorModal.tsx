@@ -31,6 +31,9 @@ interface RouteSelectorModalProps {
   selectedRouteId: string; // 'ALL' o ID de la ruta
   customers: Customer[];
   loans: Loan[];
+  allowAllOption?: boolean;
+  title?: string;
+  subtitle?: string;
   onSelectRoute: (routeId: string) => void;
   onClose: () => void;
 }
@@ -41,6 +44,9 @@ export const RouteSelectorModal: React.FC<RouteSelectorModalProps> = ({
   selectedRouteId,
   customers,
   loans,
+  allowAllOption = true,
+  title = 'Seleccionar Ruta Operativa',
+  subtitle = 'Filtra y cambia la ruta para visualizar sus créditos, cobros y clientes',
   onSelectRoute,
   onClose,
 }) => {
@@ -118,10 +124,10 @@ export const RouteSelectorModal: React.FC<RouteSelectorModalProps> = ({
             <View style={{ flex: 1 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Navigation size={18} color={COLORS.primary} />
-                <Text style={styles.headerTitle}>Seleccionar Ruta Operativa</Text>
+                <Text style={styles.headerTitle}>{title}</Text>
               </View>
               <Text style={styles.headerSub}>
-                Filtra y cambia la ruta para visualizar sus créditos, cobros y clientes
+                {subtitle}
               </Text>
             </View>
             <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.7}>
@@ -156,6 +162,7 @@ export const RouteSelectorModal: React.FC<RouteSelectorModalProps> = ({
             showsVerticalScrollIndicator={false}
           >
             {/* Opción 1: Todas las rutas (Consolidado) */}
+            {allowAllOption && (
             <TouchableOpacity
               style={[
                 styles.routeCard,
@@ -208,6 +215,7 @@ export const RouteSelectorModal: React.FC<RouteSelectorModalProps> = ({
                 )}
               </View>
             </TouchableOpacity>
+            )}
 
             {/* Separador de Rutas Individuales */}
             <View style={styles.dividerRow}>

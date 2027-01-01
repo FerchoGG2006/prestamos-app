@@ -146,6 +146,10 @@ import { RouteSelectorModal } from './src/presentation/components/RouteSelectorM
 import { NotificationsModal } from './src/presentation/components/NotificationsModal';
 import { formatAccountStatementReminder, openWhatsAppReceipt } from './src/core/utils/whatsapp-receipt';
 import { shouldShowNewOfficeWelcomeBanner } from './src/core/utils/vendor-support';
+import {
+  resolveAdminRoleToggle,
+  resolveEffectiveRouteFilter,
+} from './src/core/utils/route-scope';
 import { LoginView } from './src/presentation/views/auth/LoginView';
 import { PublicReceiptView } from './src/presentation/views/public/PublicReceiptView';
 import { safeStorage } from './src/infrastructure/storage/local-store';
@@ -465,6 +469,7 @@ function MainApp({
   // Rol activo (Cobrador vs Administrador / Supervisor / Dueño) - Audio 1
   const isCollectorRole = (role?: string): boolean =>
     role === 'COBRADOR' || role === 'COLLECTOR';
+  const isRealAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPER_ADMIN';
   const [userRole, setUserRole] = useState<'COBRADOR' | 'ADMIN'>('COBRADOR');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('ALL');
 
@@ -634,6 +639,7 @@ function MainApp({
     customer: Customer | null;
   }>({ visible: false, customer: null });
   const [routeSelectorVisible, setRouteSelectorVisible] = useState(false);
+  const [routeSelectorMode, setRouteSelectorMode] = useState<'FILTER' | 'COLLECTOR_SWITCH'>('FILTER');
   const [notificationsModalVisible, setNotificationsModalVisible] = useState(false);
 
   const handleOpenNewLoanForCustomer = (
@@ -1017,16 +1023,17 @@ function MainApp({
     setUserRole('COBRADOR');
     setOfficeConfigVisible(false);
     setDetailCustomer(null);
+    setRouteSelectorVisible(false);
+    setRouteSelectorMode('FILTER');
   };
 
-  const effectiveRouteFilter =
-    userRole === 'COBRADOR'
-      ? currentUser?.routeId ||
-        currentUser?.assignedRouteIds?.[0] ||
-        routes.find((r) => r.collectorId === currentUser?.id)?.id ||
-        routes[0]?.id ||
-        ''
-      : selectedRouteId;
+  const effectiveRouteFilter = resolveEffectiveRouteFilter({
+    activeViewRole: userRole,
+    isRealAdmin,
+    selectedRouteId,
+    currentUser,
+    routes,
+  });
 
   useEffect(() => {
     if (isStoreHydrating || !currentUser) return;
@@ -1121,31 +1128,22 @@ function MainApp({
     setCollectorTab('RUTA');
   };
 
-  // Alternar vista entre ADMINISTRADOR y COBRADOR para auditoría, supervisión y pruebas
+  // Alternar vista entre ADMINISTRADOR y COBRADOR respetando la ruta activa seleccionada
   const handleToggleRole = () => {
-    const nextRole = userRole === 'ADMIN' ? 'COBRADOR' : 'ADMIN';
-    setUserRole(nextRole);
+    const resolution = resolveAdminRoleToggle({
+      currentViewRole: userRole,
+      selectedRouteId,
+      routes: localStore.getRoutes(),
+    });
+    if (resolution.kind === 'OPEN_ROUTE_PICKER') {
+      setRouteSelectorMode('COLLECTOR_SWITCH');
+      setRouteSelectorVisible(true);
+      return;
+    }
+    setUserRole(resolution.nextRole);
+    setSelectedRouteId(resolution.nextRouteId);
     setCollectorTab('HOME');
     setDetailCustomer(null);
-    if (nextRole === 'COBRADOR') {
-      const assignedRoute = localStore
-        .getRoutes()
-        .find(
-          (r) =>
-            r.collectorId === currentUser?.id ||
-            r.id === currentUser?.routeId ||
-            currentUser?.assignedRouteIds?.includes(r.id)
-        );
-      setSelectedRouteId(
-        assignedRoute?.id ||
-          currentUser?.routeId ||
-          currentUser?.assignedRouteIds?.[0] ||
-          localStore.getRoutes()[0]?.id ||
-          ''
-      );
-    } else {
-      setSelectedRouteId('ALL');
-    }
   };
 
   const isAdminUser = userRole === 'ADMIN';
@@ -1261,9 +1259,10 @@ function MainApp({
         <View style={styles.topBar}>
           <TouchableOpacity
             style={[styles.brandRow, { flex: 1, minWidth: 0, marginRight: 6 }]}
-            activeOpacity={userRole === 'ADMIN' ? 0.7 : 1}
+            activeOpacity={isRealAdmin ? 0.7 : 1}
             onPress={() => {
-              if (userRole === 'ADMIN') {
+              if (isRealAdmin) {
+                setRouteSelectorMode(userRole === 'COBRADOR' ? 'COLLECTOR_SWITCH' : 'FILTER');
                 setRouteSelectorVisible(true);
               }
             }}
@@ -1283,7 +1282,9 @@ function MainApp({
                 <Text style={styles.brandTitle} numberOfLines={1}>
                   {userRole === 'ADMIN' ? 'Centro Gerencial' : 'Ruta de Cobro'}
                 </Text>
-                {userRole === 'ADMIN' && <ChevronDown size={14} color={COLORS.primary} />}
+                {(userRole === 'ADMIN' || (isRealAdmin && routes.length > 1)) && (
+                  <ChevronDown size={14} color={COLORS.primary} />
+                )}
               </View>
               <Text style={styles.brandSub} numberOfLines={1}>
                 {userRole === 'ADMIN'
@@ -1295,7 +1296,7 @@ function MainApp({
 
           <View style={styles.rightTopActions}>
             {/* Indicador o Selector de Rol Segregado */}
-            {currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPER_ADMIN' ? (
+            {isRealAdmin ? (
               <TouchableOpacity
                 style={[
                   styles.rolePillToggle,
@@ -2636,11 +2637,39 @@ function MainApp({
       <RouteSelectorModal
         visible={routeSelectorVisible}
         routes={routes}
-        selectedRouteId={selectedRouteId}
+        selectedRouteId={
+          routeSelectorMode === 'COLLECTOR_SWITCH'
+            ? selectedRouteId !== 'ALL'
+              ? selectedRouteId
+              : ''
+            : selectedRouteId
+        }
         customers={customers}
         loans={loans}
-        onSelectRoute={(newRouteId) => setSelectedRouteId(newRouteId)}
-        onClose={() => setRouteSelectorVisible(false)}
+        allowAllOption={routeSelectorMode !== 'COLLECTOR_SWITCH'}
+        title={
+          routeSelectorMode === 'COLLECTOR_SWITCH'
+            ? 'Ver Ruta como Cobrador'
+            : undefined
+        }
+        subtitle={
+          routeSelectorMode === 'COLLECTOR_SWITCH'
+            ? 'Elige la ruta que deseas ver y operar en modo Cobrador'
+            : undefined
+        }
+        onSelectRoute={(newRouteId) => {
+          setSelectedRouteId(newRouteId);
+          if (routeSelectorMode === 'COLLECTOR_SWITCH') {
+            setUserRole('COBRADOR');
+            setCollectorTab('HOME');
+            setDetailCustomer(null);
+            setRouteSelectorMode('FILTER');
+          }
+        }}
+        onClose={() => {
+          setRouteSelectorVisible(false);
+          setRouteSelectorMode('FILTER');
+        }}
       />
 
       <NotificationsModal

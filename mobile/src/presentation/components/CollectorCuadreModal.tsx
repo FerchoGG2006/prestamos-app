@@ -428,19 +428,12 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                     </Text>
                   </View>
 
-                  <View style={styles.receiptRow}>
-                    <Text style={styles.receiptLabel}>Destino Base:</Text>
-                    <Text
-                      style={[
-                        styles.receiptValueBold,
-                        { color: (displayedSettledRecord.withdrawnToOffice || 0) > 0 ? '#1D4ED8' : '#15803D' },
-                      ]}
-                    >
-                      {(displayedSettledRecord.withdrawnToOffice || 0) > 0
-                        ? `Retirado a oficina (${formatCOP(displayedSettledRecord.withdrawnToOffice || 0)})`
-                        : 'Queda en base de ruta hasta retiro de oficina'}
-                    </Text>
-                  </View>
+                  {(displayedSettledRecord.withdrawnToOffice || 0) > 0 && (
+                    <View style={styles.receiptRow}>
+                      <Text style={styles.receiptLabel}>Retiro histórico al cierre</Text>
+                      <Text style={styles.receiptValueBold}>{formatCOP(displayedSettledRecord.withdrawnToOffice || 0)}</Text>
+                    </View>
+                  )}
 
                   <View style={styles.receiptRow}>
                     <Text style={styles.receiptLabel}>Diferencia Arqueo:</Text>
@@ -652,7 +645,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                 {/* Avances / Retiros entregados a Oficina (solo lectura; registrados únicamente por el Administrador) */}
                 {recaudoRetiradoToday > 0 && (
                   <View style={styles.disbursedCard}>
-                    <Text style={styles.disbursedLabel}>(-) AVANCES ENTREGADOS A OFICINA</Text>
+                    <Text style={styles.disbursedLabel}>(-) RECAUDO A OFICINA</Text>
                     <Text style={styles.disbursedValue}>{formatCOP(recaudoRetiradoToday)}</Text>
                     <Text style={styles.disbursedSub}>Efectivo ya adelantado o retirado a oficina hoy</Text>
                   </View>
@@ -770,7 +763,7 @@ export const CollectorCuadreModal: React.FC<CollectorCuadreModalProps> = ({
                       <View style={styles.formulaRow}>
                         <View style={styles.formulaConceptRow}>
                           <Landmark size={14} color="#1d4ed8" style={{ marginRight: 6 }} />
-                          <Text style={styles.formulaConceptText}>(-) Avances Entregados a Oficina</Text>
+                          <Text style={styles.formulaConceptText}>(-) Recaudo a oficina</Text>
                         </View>
                         <Text style={[styles.formulaAmountText, { color: '#1d4ed8' }]}>
                           -{formatCOP(recaudoRetiradoToday)}

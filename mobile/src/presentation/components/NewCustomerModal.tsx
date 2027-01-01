@@ -24,8 +24,19 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   onSuccess,
 }) => {
   const effectiveRoute = defaultRouteId && defaultRouteId !== 'ALL' ? defaultRouteId : undefined;
-  const customers = localStore.getCustomers();
-  const loans = localStore.getLoans();
+  const routes = localStore.getRoutes();
+  const fallbackRouteId = routes[0]?.id || '';
+  const allCustomers = localStore.getCustomers();
+  const allLoans = localStore.getLoans();
+  const customers = effectiveRoute
+    ? allCustomers.filter((c) => (c.routeId || fallbackRouteId) === effectiveRoute)
+    : allCustomers;
+  const customerIds = new Set(customers.map((c) => c.id));
+  const loans = effectiveRoute
+    ? allLoans.filter(
+        (l) => (l.routeId || fallbackRouteId) === effectiveRoute || customerIds.has(l.customerId)
+      )
+    : allLoans;
   const metrics = localStore.getDailyRouteMetrics(todayStr, effectiveRoute);
 
   return (
