@@ -31,6 +31,17 @@ jobs:
           java-version: '21'
           cache: gradle
 
+      - name: Setup Node.js for MobileEngineRoundTripTest
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install locked mobile test dependencies
+        working-directory: mobile
+        run: npm ci --include=dev --legacy-peer-deps --ignore-scripts --no-audit
+
       - name: Compile and run full Desktop JUnit 5 suite
         working-directory: desktop
         run: .\gradlew.bat compileJava test --console=plain --no-daemon
@@ -101,10 +112,19 @@ jobs:
 
       - name: Audit Mobile npm production dependencies (high/critical)
         working-directory: mobile
-        run: npm audit --omit=dev --audit-level=high || echo "::warning::Revisar vulnerabilidades reportadas por npm audit"
+        run: |
+          report="$RUNNER_TEMP/npm-audit.json"
+          status=0
+          npm audit --omit=dev --audit-level=high --json > "$report" || status=$?
+          jq -e '.metadata.vulnerabilities' "$report"
+          jq -r '.vulnerabilities[].via[] | objects | "- [\(.name) · \(.severity) · \(.title)](\(.url))"' "$report" | sort -u >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            jq -e '.metadata.vulnerabilities | .high + .critical > 0' "$report"
+            jq -r '.vulnerabilities[] | select(.severity == "high" or .severity == "critical") | "::warning::npm audit: \(.name) (\(.severity))"' "$report"
+          fi
 
       - name: Trivy filesystem scan (dependencies, secrets & misconfigurations)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
